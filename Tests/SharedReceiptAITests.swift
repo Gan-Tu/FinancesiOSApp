@@ -104,6 +104,70 @@ final class SharedReceiptAITests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(SharedTransaction.self, from: JSONSerialization.data(withJSONObject: saved)).recurrence)
     }
 
+    func testUnloadedLaunchKeepsPublishedReceiptAIForTheShareExtension() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let inbox = SharedReceiptInbox(directory: directory.appendingPathComponent("Receipts"))
+        // Each router stands for a new process: a cold or silent-push launch
+        // that has not loaded Receipt AI settings and cards from iCloud yet.
+        func launch(_ data: JournalData) async throws -> SharedTransactionCatalog {
+            let router = SystemEntryRouter(extensionReceiptInbox: inbox,
+                catalogRepository: SystemIntegrationCatalogRepository(url: directory.appendingPathComponent("catalog.json")),
+                publishShortcutParameters: {})
+            router.updateCatalog(data: data, hiddenLedgerIDs: [])
+            await router.waitForCatalogUpdates()
+            return try await inbox.catalog()
+        }
+        var data = DemoData.fixture()
+        let never = try await launch(data)
+        XCTAssertEqual(never.receiptAI?.unavailableReason, SharedReceiptAIContext.notLoadedReason)
+
+        var loaded = SharedTransactionCatalog(data: data, hiddenLedgerIDs: [])
+        var settings = ReceiptAISettings(); settings.model = "gpt-6-luna"; settings.instructions = "Preserve merchant spelling."
+        let visible = try XCTUnwrap(loaded.accounts.first), removed = UUID()
+        loaded.receiptAI = .init(settings: settings,
+            metadata: [visible.id: .init(id: visible.id, ledgerID: visible.journalID, identities: []),
+                       removed: .init(id: removed, ledgerID: visible.journalID, identities: [])],
+            accountScope: "synthetic-scope")
+        try await inbox.publishCatalog(loaded)
+
+        data.ledgers[0].name = "Renamed Journal"
+        let kept = try await launch(data)
+        XCTAssertEqual(kept.journals.first?.name, "Renamed Journal", "Journal changes still publish")
+        XCTAssertNil(kept.receiptAI?.unavailableReason)
+        XCTAssertEqual(kept.receiptAI?.settings, settings)
+        XCTAssertEqual(kept.receiptAI?.accountScope, "synthetic-scope")
+        XCTAssertEqual(kept.receiptAI.map { Array($0.metadata.keys) }, [visible.id], "Cards of accounts no longer shared are dropped")
+        let again = try await launch(data)
+        XCTAssertEqual(again, kept)
+
+        data.security.passwordHash = "synthetic-hash"; data.security.passwordSalt = "synthetic-salt"
+        let locked = try await launch(data)
+        XCTAssertNil(locked.receiptAI)
+        XCTAssertTrue(locked.accounts.isEmpty)
+        data.security = SecuritySettings()
+        let unlocked = try await launch(data)
+        XCTAssertEqual(unlocked.receiptAI?.unavailableReason, SharedReceiptAIContext.notLoadedReason,
+                       "A locked catalog must not leave settings behind to restore")
+    }
+
+    func testKeptReceiptAIPreservesConflictsAndIgnoresPlaceholders() {
+        let (base, _, _) = fixture()
+        var conflicted = base
+        conflicted.receiptAI?.unavailableReason = "Resolve Receipt AI settings or card conflicts in Finances first."
+        var next = base
+        next.receiptAI = .init(settings: ReceiptAISettings(), unavailableReason: SharedReceiptAIContext.notLoadedReason)
+        let placeholder = next
+        next.keepReceiptAI(from: placeholder)
+        XCTAssertEqual(next, placeholder)
+        next.keepReceiptAI(from: conflicted)
+        XCTAssertEqual(next.receiptAI, conflicted.receiptAI)
+        var locked = placeholder
+        locked.locked = true; locked.receiptAI = nil
+        locked.keepReceiptAI(from: base)
+        XCTAssertNil(locked.receiptAI)
+    }
+
     func testLegacySignInMigratesToSharedKeychainAndRemovalDoesNotRestoreIt() throws {
         let service = "synthetic-share-" + UUID().uuidString
         let endpoint = "https://synthetic.invalid"

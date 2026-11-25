@@ -140,13 +140,15 @@ final class SystemEntryRouter: ObservableObject {
 
     func updateCatalog(data: JournalData, hiddenLedgerIDs: Set<UUID>) {
         var nextShared = SharedTransactionCatalog(data: data, hiddenLedgerIDs: hiddenLedgerIDs)
+        var receiptAINotLoaded = false
         if !nextShared.locked {
             let preferences = ReceiptPreferencesStore.shared
             let metadata = PaymentMetadataStore.shared
             let visibleIDs = Set(nextShared.accounts.map(\.id))
-            let reason: String? = !preferences.conflicts.isEmpty || !metadata.conflicts.isEmpty
-                ? "Resolve Receipt AI settings or card conflicts in Finances first."
-                : (!preferences.ready || metadata.scope.isEmpty ? "Open Finances once to load Receipt AI settings." : nil)
+            let conflicted = !preferences.conflicts.isEmpty || !metadata.conflicts.isEmpty
+            receiptAINotLoaded = !conflicted && (!preferences.ready || metadata.scope.isEmpty)
+            let reason: String? = conflicted ? "Resolve Receipt AI settings or card conflicts in Finances first."
+                : (receiptAINotLoaded ? SharedReceiptAIContext.notLoadedReason : nil)
             nextShared.receiptAI = .init(settings: preferences.settings,
                 metadata: metadata.metadata.filter { visibleIDs.contains($0.key) }, accountScope: metadata.scope,
                 unavailableReason: reason)
@@ -156,7 +158,16 @@ final class SystemEntryRouter: ObservableObject {
             let previous = sharedCatalogWrite
             sharedCatalogWrite = Task {
                 await previous?.value
-                do { try await extensionReceiptInbox.publishCatalog(nextShared) }
+                do {
+                    var published = nextShared
+                    // Every launch starts unloaded, including background ones
+                    // that never reach iCloud. Do not replace working settings
+                    // with the placeholder in the meantime.
+                    if receiptAINotLoaded, let last = try? await extensionReceiptInbox.catalog() {
+                        published.keepReceiptAI(from: last)
+                    }
+                    try await extensionReceiptInbox.publishCatalog(published)
+                }
                 catch { if sharedCatalog == nextShared { sharedCatalog = nil } }
             }
         }

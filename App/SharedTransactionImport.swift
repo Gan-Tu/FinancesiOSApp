@@ -17,6 +17,19 @@ extension SharedTransactionCatalog {
         // Password protected journals must not expose their catalog in a host app.
         if locked { journals = []; accounts = []; currencies = [] }
     }
+
+    /// Receipt AI settings and cards load from iCloud after launch, and a
+    /// silent-push launch may never load them. Until they do, keep what the
+    /// last loaded launch published so the share extension does not depend on
+    /// the app being opened first. The extension still checks `accountScope`
+    /// against the current iCloud account before using it.
+    mutating func keepReceiptAI(from published: SharedTransactionCatalog) {
+        guard !locked, var kept = published.receiptAI,
+              kept.unavailableReason != SharedReceiptAIContext.notLoadedReason else { return }
+        let visible = Set(accounts.map(\.id))
+        kept.metadata = kept.metadata.filter { visible.contains($0.key) }
+        receiptAI = kept
+    }
 }
 
 @MainActor

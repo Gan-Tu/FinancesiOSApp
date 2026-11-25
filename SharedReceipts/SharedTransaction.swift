@@ -33,6 +33,8 @@ struct SharedTransactionCatalog: Codable, Equatable, Sendable {
 }
 
 struct SharedReceiptAIContext: Codable, Equatable, Sendable {
+    /// Placeholder for an install that has never loaded Receipt AI settings.
+    static let notLoadedReason = "Open Finances once to load Receipt AI settings."
     var settings: ReceiptAISettings
     var metadata: [UUID: PaymentAccountMetadata] = [:]
     var accountScope: String = ""
