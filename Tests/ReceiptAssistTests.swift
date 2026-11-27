@@ -46,7 +46,7 @@ private actor AssistTestTransport: CloudKitSyncTransport {
             settings.model = model
             for speed in ["standard", "fast", "ultrafast"] {
                 settings.speed = speed
-                let supported = speed != "ultrafast" || ["gpt-6.1-sol", "gpt-6-astra"].contains(model)
+                let supported = speed != "ultrafast" || ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"].contains(model)
                 XCTAssertEqual(settings.speeds.contains(speed), supported)
                 if supported {
                     let preferences = ReceiptPreferences(settings)
@@ -286,7 +286,7 @@ private actor AssistTestTransport: CloudKitSyncTransport {
                 assets: Array(repeating: (asset, URL(fileURLWithPath: "/missing.png")), count: 11),
                 boundary: "test"))
         var settings = ReceiptAISettings()
-        XCTAssertEqual(settings.model, "gpt-6.1-terra")
+        XCTAssertEqual(settings.model, "gpt-6.2-sol")
         XCTAssertEqual(settings.effort, "medium")
         settings.model = "gpt-6-astra"
         XCTAssertFalse(settings.efforts.contains("none"))

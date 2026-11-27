@@ -173,7 +173,7 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
     func testAtomicModelEffortConflictAndRevisionRetry() async throws {
         let cloud = PreferencesTestCloud(), a = make(cloud), b = make(cloud)
         await a.refresh(); await b.refresh()
-        try edit(a, model: "gpt-6-astra"); try edit(b, effort: "none")
+        try edit(a, model: "gpt-6-astra"); try edit(b, effort: "ultra")
         await a.refresh(); await b.refresh()
         XCTAssertEqual(b.conflicts, ["Model, reasoning effort and speed"])
         let oldRemote = b.remote
@@ -181,7 +181,7 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
         XCTAssertThrowsError(try b.resolve(keepLocal: true, expectedLocal: b.value, expectedRemote: oldRemote))
         try b.resolve(keepLocal: true, expectedLocal: b.value, expectedRemote: b.remote)
         await cloud.setConflict(); await b.refresh(); await a.refresh()
-        XCTAssertEqual(a.value.model, "gpt-6.1-terra"); XCTAssertEqual(a.value.effort, "none")
+        XCTAssertEqual(a.value.model, "gpt-6.2-sol"); XCTAssertEqual(a.value.effort, "ultra")
     }
     func testOfflinePersistenceAndEditDuringUpload() async throws {
         let cloud = PreferencesTestCloud(), dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

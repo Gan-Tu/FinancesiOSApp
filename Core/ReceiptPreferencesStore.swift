@@ -9,7 +9,7 @@ struct ReceiptPreferences: Codable, Equatable, Sendable {
     static let recordID = "00000000-0000-0000-0000-000000000001"
     var id = Self.recordID
     var version = 1
-    var model = "gpt-6.1-terra"
+    var model = ReceiptAISettings.defaultModel
     var effort = "medium"
     var speed = "fast"
     var instructions = ""
@@ -19,7 +19,7 @@ struct ReceiptPreferences: Codable, Equatable, Sendable {
         model = settings.model; effort = settings.effort; speed = settings.speed; instructions = settings.instructions
     }
     func validate() throws {
-        let efforts = (model == "gpt-6-astra" ? [] : ["none"]) + ["low", "medium", "high", "xhigh", "max"]
+        let efforts = ReceiptAISettings.efforts(for: model)
         guard id == Self.recordID, version == 1, ReceiptAISettings.models.contains(model),
               efforts.contains(effort), ReceiptAISettings.speeds(for: model).contains(speed), instructions.utf8.count <= 100_000 else {
             throw AssistError.message("Invalid receipt AI settings.")

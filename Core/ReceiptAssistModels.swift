@@ -83,11 +83,12 @@ struct ReceiptAISettings: Codable, Equatable, Sendable {
     #else
         var endpoint = "https://finances.tugan.app"
     #endif
-    var model = "gpt-6.1-terra"
+    static let defaultModel = "gpt-6.2-sol"
+    var model = Self.defaultModel
     var effort = "medium"
     var speed = "fast"
     var instructions = ""
-    static let models = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-astra"]
+    static let models = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-astra"]
     /// Preserve the selected tier when restoring settings from older model versions.
     static func upgradeModel(_ model: String) -> String {
         switch model {
@@ -99,15 +100,19 @@ struct ReceiptAISettings: Codable, Equatable, Sendable {
     }
     // https://developers.openai.com/api/docs/guides/ultrafast-mode
     static func speeds(for model: String) -> [String] {
-        ["gpt-6.1-sol", "gpt-6-astra"].contains(upgradeModel(model))
+        ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"].contains(upgradeModel(model))
             ? ["standard", "fast", "ultrafast"] : ["standard", "fast"]
     }
     var speeds: [String] { Self.speeds(for: model) }
     static func speedLabel(_ speed: String) -> String {
         speed == "fast" ? "Fast (default)" : speed.capitalized
     }
-    var efforts: [String] {
-        (model == "gpt-6-astra" ? [] : ["none"]) + ["low", "medium", "high", "xhigh", "max"]
+    var efforts: [String] { Self.efforts(for: model) }
+    static func efforts(for model: String) -> [String] {
+        if model == "gpt-6.2-sol" || model == "gpt-6.2-astra" {
+            return ["low", "medium", "high", "xhigh", "max", "ultra"]
+        }
+        return (model == "gpt-6-astra" ? [] : ["none"]) + ["low", "medium", "high", "xhigh", "max"]
     }
     static func load() -> Self {
         guard let data = UserDefaults.standard.data(forKey: "receipt-ai-settings-v1"),

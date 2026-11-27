@@ -45,9 +45,9 @@ final class AssistantTests: XCTestCase {
         }
     }
 
-    func testTerraDefaultsPreserveExplicitModelOverrides() throws {
-        XCTAssertEqual(AssistantSettings().model, "gpt-6.1-terra")
-        XCTAssertEqual(AssistantPreferences().model, "gpt-6.1-terra")
+    func testSolDefaultsPreserveExplicitModelOverrides() throws {
+        XCTAssertEqual(AssistantSettings().model, "gpt-6.2-sol")
+        XCTAssertEqual(AssistantPreferences().model, "gpt-6.2-sol")
         XCTAssertEqual(AssistantSettings().effort, "medium")
         let explicit = AssistantSettings(model: "gpt-6-astra", effort: "high")
         let decoded = try JSONDecoder().decode(AssistantPreferences.self, from: JSONEncoder().encode(AssistantPreferences(explicit)))
