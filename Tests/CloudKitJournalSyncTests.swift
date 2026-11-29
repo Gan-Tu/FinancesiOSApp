@@ -462,6 +462,75 @@ final class CloudKitJournalSyncTests: XCTestCase {
         XCTAssertEqual(second.network.calls.filter { $0.kind == .fetch }.count, fetches + choices.count + 1, "Fixture transports revalidate each choice through their value-only fetch fallback, followed by one ordinary sync pass")
     }
 
+    func testStaleTransactionsTakeCloudEditsOnPullAndDuringConditionalSave() async throws {
+        for raceDuringUpload in [false, true] {
+            let server = try CKJournalTestServer()
+            let writer = try fixture(server: server, transactionCount: 3)
+            let dates = (0..<3).map { Date(timeIntervalSince1970: 2_000_000_000 + Double($0 * 86_400)) }
+            let cursor = RecurrenceContinuation(anchorDate: dates[0], calendar: Calendar(identifier: .gregorian))
+            let rule = RecurrenceRule(frequency: .daily, continuation: cursor)
+            for index in 0..<3 {
+                writer.host.data.transactions[index].date = dates[index]
+                if index < 2 { writer.host.data.transactions[index].recurrenceRule = rule }
+            }
+            writer.enable(); try await settled(writer)
+            let reader = try fixture(server: server, empty: true)
+            reader.enable(); try await settled(reader)
+            let ids = writer.host.data.transactions.map(\.id)
+            let recurringIndex = try XCTUnwrap(reader.host.data.transactions.firstIndex { $0.id == ids[0] })
+            let ordinaryIndex = try XCTUnwrap(reader.host.data.transactions.firstIndex { $0.id == ids[2] })
+
+            // A local top-up and an edit followed by undo both leave outbox rows.
+            var advanced = cursor
+            advanced.nextOccurrenceIndex += 1
+            advanced.consumedOccurrences += 1
+            advanced.lastScheduledDay = dates[1]
+            reader.host.data.transactions[recurringIndex].recurrenceRule?.continuation = advanced
+            let originalNote = reader.host.data.transactions[ordinaryIndex].note
+            reader.host.data.transactions[ordinaryIndex].note = "Temporary offline edit"
+            try reader.host.cloudKitFlushLocalChanges()
+            reader.host.data.transactions[ordinaryIndex].note = originalNote
+            try reader.host.cloudKitFlushLocalChanges()
+            let pending = try reader.host.sqlite.pendingCloudKitRecords(contextKey: context)
+            XCTAssertEqual(pending.count, 2)
+
+            var upload: CKJournalCall?
+            if raceDuringUpload {
+                reader.network.hold = { $0.kind == .modify }
+                reader.coordinator.synchronize()
+                upload = try await next(reader, .modify)
+            }
+            writer.host.data.transactions[0].note = "New paycheck terms"
+            let template = RecurrenceTransactionTemplate(transaction: writer.host.data.transactions[0])
+            writer.host.data.transactions[0].recurrenceRule?.templateHistory = RecurrenceTemplateHistory(baseTemplate: template)
+            writer.host.data.transactions[2].note = "Revised one-off"
+            writer.coordinator.synchronize(); try await settled(writer)
+            let saved = server.savedMutationIDs
+
+            if let upload {
+                reader.network.hold = nil
+                reader.network.reply(upload, try server.answer(upload))
+            } else {
+                // Existing installations may already have saved these false conflicts.
+                for local in pending.values {
+                    let remote = try XCTUnwrap(server.records[local.key])
+                    try reader.host.sqlite.saveCloudKitConflict(local: local, remote: remote, contextKey: context)
+                }
+                reader.coordinator.synchronize()
+            }
+            try await settled(reader)
+            XCTAssertEqual(reader.host.progress.state, .succeeded)
+            XCTAssertTrue(try reader.coordinator.conflicts().isEmpty)
+            XCTAssertTrue(try reader.host.sqlite.pendingCloudKitRecords(contextKey: context).isEmpty)
+            let reopened = try XCTUnwrap(SQLiteJournalStore(databaseURL: reader.host.sqlite.databaseURL).loadData())
+            for expected in writer.host.data.transactions {
+                XCTAssertEqual(reopened.transactions.first { $0.id == expected.id }, expected)
+            }
+            reader.coordinator.synchronize(); try await settled(reader)
+            XCTAssertEqual(server.savedMutationIDs, saved, "The stale replica must never re-upload its old terms")
+        }
+    }
+
     func testConcurrentEditsPreserveLocalAndStoreRemoteConflict() async throws {
         let server = try CKJournalTestServer()
         let first = try fixture(server: server)

@@ -534,6 +534,7 @@ final class MobileLedgerStore: ObservableObject {
     private var foregroundSyncTriggers: CloudKitForegroundSyncTriggers?
     private var cloudKitAccountObservation: MobileCloudKitAccountObservation?
     private var isForegroundActive: Bool { !activeSceneIDs.isEmpty }
+    private var recurrenceProjectionAwaitingPull = false
     private var lastRecurrenceProjectionDay: Date?
     private var deletedTransactionTombstoneIDs: Set<UUID> = []
     private lazy var cloudSyncCoordinator = CloudKitJournalSyncCoordinator(host: self, dependencies: cloudKitSyncDependencies)
@@ -596,7 +597,7 @@ final class MobileLedgerStore: ObservableObject {
         refreshDerivedCache()
         refreshUnlockStateForLoadedData()
         reloadDeletedTransactionTombstones()
-        if initialData == nil { refreshRecurringProjections(syncCloud: false) }
+        if initialData == nil { requestRecurringProjection() }
         refreshCloudSyncDataAvailability()
     }
 
@@ -2236,6 +2237,20 @@ final class MobileLedgerStore: ObservableObject {
         }.map(\.id)
     }
 
+    private func requestRecurringProjection() {
+        if data.syncEnabled, cloudKitSyncDependencies.automaticTriggersEnabled, cloudKitSyncDependencies.configuration() != nil {
+            recurrenceProjectionAwaitingPull = true
+        } else {
+            refreshRecurringProjections(syncCloud: false)
+        }
+    }
+
+    func finishDeferredRecurrenceProjection() {
+        guard recurrenceProjectionAwaitingPull else { return }
+        recurrenceProjectionAwaitingPull = false
+        refreshRecurringProjections(syncCloud: false)
+    }
+
     private func refreshRecurringProjections(referenceDate: Date = Date(), syncCloud: Bool) {
         guard !backupFileOperationInProgress, !requiresJournalRecovery else { return }
         let day = Calendar.current.startOfDay(for: referenceDate)
@@ -3085,6 +3100,7 @@ final class MobileLedgerStore: ObservableObject {
                 registerForCloudNotificationsIfAvailable()
                 requestCloudSync(reportProgress: true)
             } else {
+                finishDeferredRecurrenceProjection()
                 cloudSyncProgress = .idle
             }
         } catch {
@@ -3165,7 +3181,7 @@ final class MobileLedgerStore: ObservableObject {
 
     func synchronizeIfEnabled(requireFollowUpIfBusy: Bool = false) {
         guard cloudKitSyncDependencies.automaticTriggersEnabled, isForegroundActive, !requiresJournalRecovery else { return }
-        refreshRecurringProjections(syncCloud: false)
+        requestRecurringProjection()
         guard data.syncEnabled else { return }
         refreshCloudKitForegroundTriggers()
         registerForCloudNotificationsIfAvailable()
@@ -4368,6 +4384,7 @@ extension MobileLedgerStore: CloudKitJournalSyncHost {
 
     func cloudKitSyncDidUpdate(_ progress: CloudSyncProgress) {
         cloudSyncProgress = progress
+        if progress.state == .failed { finishDeferredRecurrenceProjection() }
         // Page/batch progress cannot create a conflict. Refresh on the terminal
         // outcome so scrolling does not wait on SQLite for every progress tick.
         if !progress.isRunning { refreshCloudSyncConflicts() }

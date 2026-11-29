@@ -111,6 +111,7 @@ private final class CloudKitBackgroundRefreshRequest {
 protocol CloudKitJournalSyncHost: AnyObject {
     var cloudKitJournalData: JournalData { get }
     var cloudKitSQLiteStore: SQLiteJournalStore { get }
+    func finishDeferredRecurrenceProjection()
     func cloudKitFlushLocalChanges() throws
     /// Same durability as `cloudKitFlushLocalChanges`, but the pass may suspend
     /// while the host's serial writer works instead of blocking the UI actor.
@@ -130,6 +131,8 @@ protocol CloudKitJournalSyncHost: AnyObject {
 }
 
 extension CloudKitJournalSyncHost {
+    func finishDeferredRecurrenceProjection() {}
+
     func cloudKitFlushLocalChangesAsync() async throws { try cloudKitFlushLocalChanges() }
     func cloudKitSyncDidFinishAsync(at date: Date) async throws { try cloudKitSyncDidFinish(at: date) }
 }
@@ -728,11 +731,14 @@ final class CloudKitJournalSyncCoordinator {
             }
             try check(id, gate: gate)
             try await commitFetched(Array(fetched.values), token: token, startingToken: startingToken, context: context, id: id, gate: gate)
+            try check(id, gate: gate)
+            host.finishDeferredRecurrenceProjection()
             let snapshot = CloudKitJournalSnapshot(data: host.cloudKitJournalData)
             _ = try await database(gate: gate) { try $0.prepareInitialCloudKitSnapshot(snapshot.data, contextKey: context) }
             try check(id, gate: gate)
 
             var uploaded = 0
+            var retriedTransactionKeys = Set<String>()
             while true {
                 try check(id, gate: gate)
                 try await host.cloudKitFlushLocalChangesAsync()
@@ -766,11 +772,13 @@ final class CloudKitJournalSyncCoordinator {
                 try check(id, gate: gate)
                 let submittedByKey = Dictionary(uniqueKeysWithValues: submitted.map { ($0.key, $0) })
                 let accepted = response.saved
+                var transactionRaces: [CloudKitSyncRecord] = []
                 var equivalent: [CloudKitSyncRecord] = []
                 var conflicts: [(CloudKitSyncRecord, CloudKitSyncRecord)] = []
                 for remote in response.conflicts {
                     guard let local = submittedByKey[remote.key] else { throw CloudKitSyncError.invalidData("iCloud returned an unrelated conflict.") }
                     if CloudKitJournalMerger.sameValue(local, remote) { equivalent.append(remote) }
+                    else if remote.recordType == "transaction" { transactionRaces.append(remote) }
                     else { conflicts.append((local, remote)) }
                 }
                 if !accepted.isEmpty {
@@ -791,12 +799,23 @@ final class CloudKitJournalSyncCoordinator {
                     try check(id, gate: gate)
                     if changed { remoteChangeGeneration &+= 1 }
                 }
+                if !transactionRaces.isEmpty {
+                    // A conditional save saw a newer server record after the pull.
+                    // Reuse pull reconciliation without advancing the zone token.
+                    let keys = Set(transactionRaces.map(\.key))
+                    guard retriedTransactionKeys.isDisjoint(with: keys) else {
+                        throw CloudKitSyncError.retryable("The iCloud transactions changed again. Local edits remain queued.", nil)
+                    }
+                    retriedTransactionKeys.formUnion(keys)
+                    try await commitFetched(transactionRaces, token: token, startingToken: token, context: context, id: id, gate: gate)
+                    try check(id, gate: gate)
+                }
                 if !conflicts.isEmpty { throw CloudKitSyncError.reviewRequired(try host.cloudKitSQLiteStore.unresolvedCloudKitConflicts(contextKey: context).count) }
                 if let message = response.failureMessage {
                     throw CloudKitSyncError.retryable(message, response.retryAfter)
                 }
                 if let delay = response.retryAfter { throw CloudKitSyncError.retryable("iCloud requested a pause. Local changes remain queued.", delay) }
-                guard !accepted.isEmpty || !equivalent.isEmpty else { throw CloudKitSyncError.invalidData("iCloud did not acknowledge the upload. Its original retry IDs remain queued.") }
+                guard !accepted.isEmpty || !equivalent.isEmpty || !transactionRaces.isEmpty else { throw CloudKitSyncError.invalidData("iCloud did not acknowledge the upload. Its original retry IDs remain queued.") }
             }
             try check(id, gate: gate)
             let unresolved = try await database(gate: gate) { try $0.unresolvedCloudKitConflicts(contextKey: context) }
@@ -874,6 +893,7 @@ final class CloudKitJournalSyncCoordinator {
         var containsNewContent = false
         var changedReceiptIDs: Set<UUID> = []
         var discoveredConflicts: [(local: CloudKitSyncRecord, remote: CloudKitSyncRecord)] = []
+        var reconciledTransactions: [CloudKitSyncRecord] = []
         for remote in records {
             // Earlier, already-accepted mutations can be replayed by a pull.
             // They must not replace a newer accepted value, even when no local
@@ -889,8 +909,15 @@ final class CloudKitJournalSyncCoordinator {
                 } ?? false)
                 let receiptEcho = remote.recordType == "attachment_asset" && classification.receiptEchoKeys.contains(remote.key)
                 if isBaseReplay || isEarlierEcho || receiptEcho || acknowledgedEcho { continue }
-                discoveredConflicts.append((local: local, remote: remote))
-                continue
+                switch classification.transactionMerges[remote.key] ?? .conflict {
+                case .useCloud: reconciledTransactions.append(remote)
+                case .keepLocal:
+                    reconciledTransactions.append(remote)
+                    continue
+                case .conflict:
+                    discoveredConflicts.append((local: local, remote: remote))
+                    continue
+                }
             }
             if remote.recordType == "ledger", remote.operation == "delete",
                classification.ledgerDeletionsWithPendingDescendants.contains(remote.recordID) {
@@ -898,6 +925,7 @@ final class CloudKitJournalSyncCoordinator {
             }
             let equivalentLocal = pending[remote.key].map { CloudKitJournalMerger.sameValue($0, remote) } ?? false
             let equivalentKnown = known[remote.key].map { CloudKitJournalMerger.sameValue($0, remote) } ?? false
+            if equivalentLocal, remote.recordType == "transaction" { reconciledTransactions.append(remote) }
             let newContent = !acknowledgedEcho && !equivalentLocal && !equivalentKnown
             containsNewContent = containsNewContent || newContent
             if newContent, remote.recordType == "attachment_asset", remote.operation == "upsert", let id = UUID(uuidString: remote.recordID) {
@@ -907,8 +935,9 @@ final class CloudKitJournalSyncCoordinator {
         }
         if !discoveredConflicts.isEmpty {
             let pairs = discoveredConflicts
+            let reconciled = reconciledTransactions
             let result = try await database(gate: gate) { store in
-                let changed = try store.saveCloudKitConflicts(pairs, contextKey: context)
+                let changed = try store.saveCloudKitConflicts(pairs, contextKey: context, reconciledTransactions: reconciled)
                 return (changed, try store.unresolvedCloudKitConflicts(contextKey: context).count)
             }
             if result.0 { remoteChangeGeneration &+= 1 }
@@ -1010,6 +1039,51 @@ final class CloudKitJournalSyncCoordinator {
 }
 
 enum CloudKitJournalMerger {
+    enum TransactionMerge: Sendable { case useCloud, keepLocal, conflict }
+    private enum CursorComparison { case unchanged, atOrBefore, atOrAfter }
+
+    /// A durable outbox entry can be an undo or an automatic schedule extension.
+    /// Compare with the last acknowledged record to distinguish those from edits.
+    static func transactionMerge(local: CloudKitSyncRecord, base: CloudKitSyncRecord?, remote: CloudKitSyncRecord) -> TransactionMerge {
+        guard local.recordType == "transaction", local.key == remote.key else { return .conflict }
+        if sameValue(local, remote) { return .useCloud }
+        guard let base else { return transaction(local, matches: remote, cursor: .unchanged) ? .useCloud : .conflict }
+        if sameValue(local, base) { return .useCloud }
+        if sameValue(remote, base) { return .keepLocal }
+        // Equal user edits converge even if one device generated more occurrences.
+        if transaction(local, matches: remote, cursor: .atOrBefore) { return .useCloud }
+        if transaction(remote, matches: local, cursor: .atOrBefore) { return .keepLocal }
+        if transaction(local, matches: base, cursor: .atOrAfter) { return .useCloud }
+        if transaction(remote, matches: base, cursor: .atOrAfter) { return .keepLocal }
+        return .conflict
+    }
+
+    private static func transaction(_ version: CloudKitSyncRecord, matches original: CloudKitSyncRecord,
+                                    cursor comparison: CursorComparison) -> Bool {
+        guard version.key == original.key, version.operation == "upsert", original.operation == "upsert",
+              version.parentRecordID == original.parentRecordID,
+              let bytes = version.payloadJSON?.data(using: .utf8), let source = original.payloadJSON?.data(using: .utf8),
+              var expected = try? JSONDecoder.appDecoder.decode(LedgerTransaction.self, from: source),
+              let updated = try? JSONDecoder.appDecoder.decode(LedgerTransaction.self, from: bytes) else { return false }
+        if comparison != .unchanged, var cursor = expected.recurrenceRule?.continuation, let next = updated.recurrenceRule?.continuation {
+            let (earlier, later) = comparison == .atOrAfter ? (cursor, next) : (next, cursor)
+            if earlier.nextOccurrenceIndex <= later.nextOccurrenceIndex, earlier.consumedOccurrences <= later.consumedOccurrences,
+               earlier.lastScheduledDay <= later.lastScheduledDay {
+                cursor.nextOccurrenceIndex = next.nextOccurrenceIndex
+                cursor.consumedOccurrences = next.consumedOccurrences
+                cursor.lastScheduledDay = next.lastScheduledDay
+                expected.recurrenceRule?.continuation = cursor
+            }
+        }
+        // Typed equality preserves exact posting amounts. Also check the full
+        // JSON so an unrecognized field in the discarded version forces review.
+        guard expected == updated, let encoded = try? JSONEncoder.appEncoder.encode(expected) else { return false }
+        if bytes == encoded { return true }
+        guard let actualFields = (try? JSONSerialization.jsonObject(with: bytes)) as? NSDictionary,
+              let expectedFields = (try? JSONSerialization.jsonObject(with: encoded)) as? NSDictionary else { return false }
+        return actualFields == expectedFields
+    }
+
     static func sameValue(_ lhs: CloudKitSyncRecord, _ rhs: CloudKitSyncRecord) -> Bool {
         guard lhs.key == rhs.key, lhs.operation == rhs.operation else { return false }
         if lhs.operation == "delete" { return true }

@@ -95,6 +95,7 @@ struct SQLitePendingSyncRecord: Equatable, Sendable {
 /// Built in a single transaction off the UI actor; known records are limited
 /// to the fetched keys so a page never decodes the whole local mirror.
 struct CloudKitPullClassification: Sendable {
+    var transactionMerges: [String: CloudKitJournalMerger.TransactionMerge] = [:]
     var pendingRecords: [String: CloudKitSyncRecord] = [:]
     var knownRecords: [String: CloudKitSyncRecord] = [:]
     var pendingVersions: [String: SQLitePendingSyncRecord] = [:]
@@ -1345,6 +1346,11 @@ final class SQLiteJournalStore: @unchecked Sendable {
                 if hasKnownOrPending, try isKnownCloudKitMutation(record, contextKey: contextKey, database: database) {
                     result.acknowledgedKeys.insert(record.key)
                 }
+                if record.recordType == "transaction", let local = result.pendingRecords[record.key],
+                   !result.acknowledgedKeys.contains(record.key), !CloudKitJournalMerger.sameValue(local, record) {
+                    result.transactionMerges[record.key] = CloudKitJournalMerger.transactionMerge(
+                        local: local, base: result.knownRecords[record.key], remote: record)
+                }
                 if record.recordType == "attachment_asset", let local = result.pendingRecords[record.key],
                    !CloudKitJournalMerger.sameValue(local, record),
                    try readIsCloudKitReceiptUploadEcho(record, contextKey: contextKey, database: database) {
@@ -1459,8 +1465,7 @@ final class SQLiteJournalStore: @unchecked Sendable {
         try withCloudKitDatabase(contextKey: contextKey) { database in
             let placeholders = records.contains(where: { $0.recordType == "journal_metadata" && $0.operation == "upsert" })
                 ? try initialDefaultCloudKitMetadataIDs(contextKey: contextKey, database: database) : []
-            try guardCloudKitCandidate(data, contextKey: contextKey, ignoringClientIDs: placeholders, database: database)
-            let pending = try readCloudKitOutbox(database: database)
+            let pending = Dictionary(grouping: try readCloudKitOutbox(database: database), by: \.key)
             // Only the incoming keys are consulted. Read them before any write
             // below so each lookup still sees the mirror as it was before this
             // pull, without decoding every known record for a page of echoes.
@@ -1470,6 +1475,9 @@ final class SQLiteJournalStore: @unchecked Sendable {
                     knownBeforePull[record.key] = known
                 }
             }
+            try reconcilePendingTransactions(records, pending: pending, known: knownBeforePull, candidate: data,
+                                                 contextKey: contextKey, database: database)
+            try guardCloudKitCandidate(data, contextKey: contextKey, ignoringClientIDs: placeholders, database: database)
             for record in records {
                 try validateCloudKitRecord(record)
                 // The coordinator filters historical bases. An exact already
@@ -1484,7 +1492,7 @@ final class SQLiteJournalStore: @unchecked Sendable {
                     } else {
                         try writeKnownCloudKitRecord(record, contextKey: contextKey, database: database)
                     }
-                    for base in pending where base.key == record.key {
+                    for base in pending[record.key] ?? [] {
                         let local = try decorateCloudKitRecord(base, contextKey: contextKey, database: database)
                         guard cloudKitValuesMatch(local, record) else { continue }
                         try acceptCloudKitMutation(local: local, remote: record, contextKey: contextKey, database: database)
@@ -1493,7 +1501,7 @@ final class SQLiteJournalStore: @unchecked Sendable {
                     // their record value is identical to this historical echo.
                     continue
                 }
-                for base in pending where base.key == record.key {
+                for base in pending[record.key] ?? [] {
                     let local = try decorateCloudKitRecord(base, contextKey: contextKey, database: database)
                     guard cloudKitValuesMatch(local, record) else { continue }
                     try acceptCloudKitMutation(local: local, remote: record, contextKey: contextKey, database: database)
@@ -1509,6 +1517,49 @@ final class SQLiteJournalStore: @unchecked Sendable {
             for record in records { try markCloudKitReceiptStored(record, database: database) }
             try bindCloudKitToken(changeToken, contextKey: contextKey, database: database)
             if let receiptInstallationID { try markReceiptInstallationCommitted(receiptInstallationID, database: database) }
+        }
+    }
+
+    /// A superseded mutation and its replacement domain row must commit together.
+    /// Re-read the decision for the durable outbox inside the pull's transaction:
+    /// a user may have edited the row while classification ran on the sync queue.
+    private func reconcilePendingTransactions(_ records: [CloudKitSyncRecord], pending: [String: [CloudKitSyncRecord]],
+                                              known: [String: CloudKitSyncRecord], candidate: JournalData,
+                                              contextKey: String, database: OpaquePointer) throws {
+        var candidates: [UUID: LedgerTransaction]?
+        for remote in records where remote.recordType == "transaction" {
+            guard let versions = pending[remote.key], let latest = versions.last else { continue }
+            if try isKnownCloudKitMutation(remote, contextKey: contextKey, database: database) { continue }
+            let local = try decorateCloudKitRecord(latest, contextKey: contextKey, database: database)
+            switch CloudKitJournalMerger.transactionMerge(local: local, base: known[remote.key], remote: remote) {
+            case .conflict: continue
+            case .keepLocal: break // The ordinary candidate guard below protects the pending edit.
+            case .useCloud:
+                let obsolete = versions.filter { !cloudKitValuesMatch($0, remote) }
+                if !obsolete.isEmpty {
+                    if candidates == nil {
+                        candidates = Dictionary(uniqueKeysWithValues: candidate.transactions.lazy
+                            .filter { pending["transaction:\($0.id.uuidString)"] != nil }.map { ($0.id, $0) })
+                    }
+                    let installed = UUID(uuidString: remote.recordID).flatMap { candidates?[$0] }
+                    if remote.operation == "delete" {
+                        guard installed == nil else { continue }
+                    } else {
+                        guard let payload = remote.payloadJSON?.data(using: .utf8),
+                              try JSONDecoder.appDecoder.decode(LedgerTransaction.self, from: payload) == installed else { continue }
+                    }
+                    for version in obsolete {
+                        try executePrepared("UPDATE sync_outbox SET state = 'superseded' WHERE client_change_id = ? AND state IN ('pending', 'in_flight')", database) {
+                            try bind(version.clientChangeID, to: $0, at: 1, database)
+                        }
+                    }
+                }
+            }
+            try executePrepared("UPDATE cloudkit_conflicts SET resolved_at = ? WHERE context_key = ? AND record_key = ? AND resolved_at IS NULL", database) {
+                try bind(isoString(Date()), to: $0, at: 1, database)
+                try bind(contextKey, to: $0, at: 2, database)
+                try bind(remote.key, to: $0, at: 3, database)
+            }
         }
     }
 
@@ -1572,9 +1623,20 @@ final class SQLiteJournalStore: @unchecked Sendable {
 
     /// A pull or upload response records all conflicts in one SQLite transaction.
     @discardableResult
-    func saveCloudKitConflicts(_ pairs: [(local: CloudKitSyncRecord, remote: CloudKitSyncRecord)], contextKey: String) throws -> Bool {
+    func saveCloudKitConflicts(_ pairs: [(local: CloudKitSyncRecord, remote: CloudKitSyncRecord)], contextKey: String,
+                               reconciledTransactions: [CloudKitSyncRecord] = []) throws -> Bool {
         try withCloudKitDatabase(contextKey: contextKey) { database in
             let previous = Dictionary(grouping: try readCloudKitConflicts(contextKey: contextKey, database: database), by: { $0.local.key })
+            // A genuine conflict holds the page checkpoint. Remove obsolete
+            // review entries from that same page without retiring any mutations.
+            for remote in reconciledTransactions {
+                for review in previous[remote.key] ?? [] where CloudKitJournalMerger.sameValue(review.remote, remote) {
+                    try executePrepared("UPDATE cloudkit_conflicts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", database) {
+                        try bind(isoString(Date()), to: $0, at: 1, database)
+                        try bind(review.id, to: $0, at: 2, database)
+                    }
+                }
+            }
             let changed = pairs.contains { pair in
                 !(previous[pair.local.key] ?? []).contains {
                     CloudKitJournalMerger.sameValue($0.local, pair.local) && CloudKitJournalMerger.sameValue($0.remote, pair.remote)
