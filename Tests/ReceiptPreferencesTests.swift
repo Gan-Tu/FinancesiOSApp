@@ -46,7 +46,7 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
         let cloud = PreferencesTestCloud(), first = make(cloud)
         first.legacySettings = { _ in AssistantSettings(customInstructions: "Old chat instructions") }
         await first.refresh()
-        let desired = AssistantSettings(model: "gpt-6.1-sol", effort: "high", customInstructions: "My app preferences")
+        let desired = AssistantSettings(model: "gpt-6.2-sol", effort: "high", customInstructions: "My app preferences")
         try first.edit(desired, expected: first.value)
         await first.refresh()
         XCTAssertFalse(first.pending)
@@ -84,11 +84,11 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
     func testConcurrentPreferencesMergeAndConflict() async throws {
         let cloud = PreferencesTestCloud(), a = make(cloud), b = make(cloud)
         await a.refresh(); await b.refresh()
-        try a.edit(AssistantSettings(model: "gpt-6.1-sol", effort: "high"), expected: a.value)
+        try a.edit(AssistantSettings(model: "gpt-6.2-sol", effort: "high"), expected: a.value)
         try b.edit(AssistantSettings(customInstructions: "Use English"), expected: b.value)
         await a.refresh(); await b.refresh(); await a.refresh()
         XCTAssertEqual(a.settings, b.settings)
-        XCTAssertEqual(a.settings.model, "gpt-6.1-sol")
+        XCTAssertEqual(a.settings.model, "gpt-6.2-sol")
         XCTAssertEqual(a.settings.customInstructions, "Use English")
         var local = a.settings; local.customInstructions = "Local"
         var remote = b.settings; remote.customInstructions = "Remote"
@@ -119,7 +119,7 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
         let receipts = CloudKitSyncRecordCodec(zoneID: CKRecordZone.ID(zoneName: ReceiptPreferences.zone, ownerName: CKCurrentUserDefaultName))
         XCTAssertThrowsError(try receipts.recordID(type: AssistantPreferences.domain, id: AssistantPreferences.recordID))
         XCTAssertThrowsError(try AssistantPreferences(AssistantSettings(customInstructions: String(repeating: "😀", count: 2001))).validate())
-        XCTAssertThrowsError(try AssistantPreferences(AssistantSettings(model: "gpt-6-astra", effort: "none")).validate())
+        XCTAssertThrowsError(try AssistantPreferences(AssistantSettings(model: "gpt-6.3-astra", effort: "none")).validate())
     }
 }
 @MainActor final class ReceiptPreferencesTests: XCTestCase {
@@ -150,17 +150,17 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
     func testIndependentOfflineEditsConverge() async throws {
         let cloud = PreferencesTestCloud(), a = make(cloud), b = make(cloud)
         await a.refresh(); await b.refresh()
-        try edit(a, model: "gpt-6-astra", effort: "high")
+        try edit(a, model: "gpt-6.1-terra", effort: "high")
         try edit(b, instructions: "Merchant names")
         await a.refresh(); await b.refresh(); await a.refresh()
-        XCTAssertEqual(a.value, b.value); XCTAssertEqual(a.value.model, "gpt-6-astra"); XCTAssertEqual(a.value.instructions, "Merchant names")
+        XCTAssertEqual(a.value, b.value); XCTAssertEqual(a.value.model, "gpt-6.1-terra"); XCTAssertEqual(a.value.instructions, "Merchant names")
         XCTAssertFalse(a.pending); XCTAssertFalse(b.pending)
     }
     func testConflictRestartAndCloudChoicePreserveIndependentLocalChanges() async throws {
         let cloud = PreferencesTestCloud(), dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let a = make(cloud), b = make(cloud, directory: dir)
         await a.refresh(); await b.refresh()
-        try edit(a, instructions: "Cloud"); try edit(b, model: "gpt-6-astra", instructions: "Local")
+        try edit(a, instructions: "Cloud"); try edit(b, model: "gpt-6.1-terra", instructions: "Local")
         await a.refresh(); await b.refresh()
         XCTAssertEqual(b.conflicts, ["Custom instructions"])
         b.disconnect()
@@ -168,12 +168,12 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
         XCTAssertEqual(restarted.conflicts, ["Custom instructions"])
         try restarted.resolve(keepLocal: false, expectedLocal: restarted.value, expectedRemote: restarted.remote)
         await restarted.refresh(); await a.refresh()
-        XCTAssertEqual(a.value.instructions, "Cloud"); XCTAssertEqual(a.value.model, "gpt-6-astra")
+        XCTAssertEqual(a.value.instructions, "Cloud"); XCTAssertEqual(a.value.model, "gpt-6.1-terra")
     }
     func testAtomicModelEffortConflictAndRevisionRetry() async throws {
         let cloud = PreferencesTestCloud(), a = make(cloud), b = make(cloud)
         await a.refresh(); await b.refresh()
-        try edit(a, model: "gpt-6-astra"); try edit(b, effort: "ultra")
+        try edit(a, model: "gpt-6.1-terra"); try edit(b, effort: "ultra")
         await a.refresh(); await b.refresh()
         XCTAssertEqual(b.conflicts, ["Model, reasoning effort and speed"])
         let oldRemote = b.remote
@@ -181,7 +181,7 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
         XCTAssertThrowsError(try b.resolve(keepLocal: true, expectedLocal: b.value, expectedRemote: oldRemote))
         try b.resolve(keepLocal: true, expectedLocal: b.value, expectedRemote: b.remote)
         await cloud.setConflict(); await b.refresh(); await a.refresh()
-        XCTAssertEqual(a.value.model, "gpt-6.2-sol"); XCTAssertEqual(a.value.effort, "ultra")
+        XCTAssertEqual(a.value.model, "gpt-6.3-astra"); XCTAssertEqual(a.value.effort, "ultra")
     }
     func testOfflinePersistenceAndEditDuringUpload() async throws {
         let cloud = PreferencesTestCloud(), dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

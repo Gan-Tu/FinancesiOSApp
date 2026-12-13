@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 final class AssistantTests: XCTestCase {
     func testSpeedPersistsInConversationAndPreferencesWithLegacyFastDefault() throws {
-        let settings = AssistantSettings(model: "gpt-6.1-sol", effort: "high", speed: "ultrafast", customInstructions: "Keep this")
+        let settings = AssistantSettings(model: "gpt-6.2-sol", effort: "high", speed: "ultrafast", customInstructions: "Keep this")
         let encoded = try JSONEncoder().encode(settings)
         XCTAssertEqual(try JSONDecoder().decode(AssistantSettings.self, from: encoded), settings)
         let preferences = AssistantPreferences(settings)
@@ -30,7 +30,7 @@ final class AssistantTests: XCTestCase {
     }
 
     func testLegacyConversationAndCloudSettingsUpgradeModelOnly() throws {
-        for (old, current) in [("gpt-5.6-sol", "gpt-6.1-sol"), ("gpt-5.6-terra", "gpt-6.1-terra"), ("gpt-6-sol", "gpt-6.1-sol"), ("gpt-5.6-luna", "gpt-6-luna")] {
+        for (old, current) in [("gpt-6-astra", "gpt-6.3-astra"), ("gpt-6.2-astra", "gpt-6.3-astra"), ("gpt-6.1-sol", "gpt-6.2-sol"), ("gpt-5.6-sol", "gpt-6.2-sol"), ("gpt-5.6-terra", "gpt-6.1-terra"), ("gpt-6-sol", "gpt-6.2-sol"), ("gpt-5.6-luna", "gpt-6-luna")] {
             let legacy = AssistantSettings(model: old, effort: "max", customInstructions: "Keep my preferences")
             let restored = try JSONDecoder().decode(AssistantSettings.self, from: JSONEncoder().encode(legacy))
             XCTAssertEqual(restored.model, current)
@@ -45,13 +45,13 @@ final class AssistantTests: XCTestCase {
         }
     }
 
-    func testSolDefaultsPreserveExplicitModelOverrides() throws {
-        XCTAssertEqual(AssistantSettings().model, "gpt-6.2-sol")
-        XCTAssertEqual(AssistantPreferences().model, "gpt-6.2-sol")
+    func testAstraDefaultsPreserveExplicitModelOverrides() throws {
+        XCTAssertEqual(AssistantSettings().model, "gpt-6.3-astra")
+        XCTAssertEqual(AssistantPreferences().model, "gpt-6.3-astra")
         XCTAssertEqual(AssistantSettings().effort, "medium")
-        let explicit = AssistantSettings(model: "gpt-6-astra", effort: "high")
+        let explicit = AssistantSettings(model: "gpt-6.1-terra", effort: "high")
         let decoded = try JSONDecoder().decode(AssistantPreferences.self, from: JSONEncoder().encode(AssistantPreferences(explicit)))
-        XCTAssertEqual(decoded.model, "gpt-6-astra")
+        XCTAssertEqual(decoded.model, "gpt-6.1-terra")
         XCTAssertEqual(decoded.effort, "high")
     }
 

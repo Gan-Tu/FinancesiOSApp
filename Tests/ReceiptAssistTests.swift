@@ -46,7 +46,7 @@ private actor AssistTestTransport: CloudKitSyncTransport {
             settings.model = model
             for speed in ["standard", "fast", "ultrafast"] {
                 settings.speed = speed
-                let supported = speed != "ultrafast" || ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"].contains(model)
+                let supported = speed != "ultrafast" || ["gpt-6.2-sol", "gpt-6.3-astra"].contains(model)
                 XCTAssertEqual(settings.speeds.contains(speed), supported)
                 if supported {
                     let preferences = ReceiptPreferences(settings)
@@ -60,7 +60,7 @@ private actor AssistTestTransport: CloudKitSyncTransport {
     }
 
     func testSpeedAndModelMergeAtomicallyWithIndependentInstructions() throws {
-        var base = ReceiptPreferences(); base.model = "gpt-6.1-sol"
+        var base = ReceiptPreferences(); base.model = "gpt-6.2-sol"
         var local = base; local.speed = "ultrafast"
         var remote = base; remote.model = "gpt-6-luna"; remote.instructions = "Remote notes"
         let merged = ReceiptPreferences.merge(base: base, local: local, remote: remote)
@@ -72,7 +72,7 @@ private actor AssistTestTransport: CloudKitSyncTransport {
     }
 
     func testLegacyModelSettingsUpgradeWithoutLosingPreferences() throws {
-        for (old, current) in [("gpt-5.6-sol", "gpt-6.1-sol"), ("gpt-5.6-terra", "gpt-6.1-terra"), ("gpt-6-sol", "gpt-6.1-sol"), ("gpt-5.6-luna", "gpt-6-luna")] {
+        for (old, current) in [("gpt-6-astra", "gpt-6.3-astra"), ("gpt-6.2-astra", "gpt-6.3-astra"), ("gpt-6.1-sol", "gpt-6.2-sol"), ("gpt-5.6-sol", "gpt-6.2-sol"), ("gpt-5.6-terra", "gpt-6.1-terra"), ("gpt-6-sol", "gpt-6.2-sol"), ("gpt-5.6-luna", "gpt-6-luna")] {
             var legacy = ReceiptAISettings()
             legacy.model = old; legacy.effort = "high"; legacy.instructions = "Keep merchant names"
             let data = try JSONEncoder().encode(legacy)
@@ -286,9 +286,9 @@ private actor AssistTestTransport: CloudKitSyncTransport {
                 assets: Array(repeating: (asset, URL(fileURLWithPath: "/missing.png")), count: 11),
                 boundary: "test"))
         var settings = ReceiptAISettings()
-        XCTAssertEqual(settings.model, "gpt-6.2-sol")
+        XCTAssertEqual(settings.model, "gpt-6.3-astra")
         XCTAssertEqual(settings.effort, "medium")
-        settings.model = "gpt-6-astra"
+        settings.model = "gpt-6.2-sol"
         XCTAssertFalse(settings.efforts.contains("none"))
     }
 }

@@ -83,16 +83,17 @@ struct ReceiptAISettings: Codable, Equatable, Sendable {
     #else
         var endpoint = "https://finances.tugan.app"
     #endif
-    static let defaultModel = "gpt-6.2-sol"
+    static let defaultModel = "gpt-6.3-astra"
     var model = Self.defaultModel
     var effort = "medium"
     var speed = "fast"
     var instructions = ""
-    static let models = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-astra"]
+    static let models = [defaultModel, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]
     /// Preserve the selected tier when restoring settings from older model versions.
     static func upgradeModel(_ model: String) -> String {
         switch model {
-        case "gpt-5.6-sol", "gpt-6-sol": return "gpt-6.1-sol"
+        case "gpt-6-astra", "gpt-6.2-astra": return "gpt-6.3-astra"
+        case "gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol": return "gpt-6.2-sol"
         case "gpt-5.6-terra": return "gpt-6.1-terra"
         case "gpt-5.6-luna": return "gpt-6-luna"
         default: return model
@@ -100,7 +101,7 @@ struct ReceiptAISettings: Codable, Equatable, Sendable {
     }
     // https://developers.openai.com/api/docs/guides/ultrafast-mode
     static func speeds(for model: String) -> [String] {
-        ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"].contains(upgradeModel(model))
+        ["gpt-6.2-sol", "gpt-6.3-astra"].contains(upgradeModel(model))
             ? ["standard", "fast", "ultrafast"] : ["standard", "fast"]
     }
     var speeds: [String] { Self.speeds(for: model) }
@@ -109,10 +110,10 @@ struct ReceiptAISettings: Codable, Equatable, Sendable {
     }
     var efforts: [String] { Self.efforts(for: model) }
     static func efforts(for model: String) -> [String] {
-        if model == "gpt-6.2-sol" || model == "gpt-6.2-astra" {
+        if model == "gpt-6.2-sol" || model == "gpt-6.3-astra" {
             return ["low", "medium", "high", "xhigh", "max", "ultra"]
         }
-        return (model == "gpt-6-astra" ? [] : ["none"]) + ["low", "medium", "high", "xhigh", "max"]
+        return ["none", "low", "medium", "high", "xhigh", "max"]
     }
     static func load() -> Self {
         guard let data = UserDefaults.standard.data(forKey: "receipt-ai-settings-v1"),
