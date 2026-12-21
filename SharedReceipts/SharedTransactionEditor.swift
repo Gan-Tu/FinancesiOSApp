@@ -12,7 +12,7 @@ struct SharedTransactionEditor: View {
     @State private var analyzing = false
     @State private var failure: String?
     @State private var preview: ReceiptPreview?
-    @State private var focusedAmount: UUID?
+    @State private var focusedAmount: ShareAmountFocus?
     @State private var accountPostingID: UUID?
     @State private var showingDate = false
     @FocusState private var textFocus: TextFieldKind?
@@ -144,25 +144,14 @@ struct SharedTransactionEditor: View {
                     } label: { if saving { ProgressView() } else { Text("Save") } }
                         .disabled(validationMessage != nil || saving || analyzing).accessibilityIdentifier("receipt-share-save")
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    if let id = focusedAmount, let index = draft.postings.firstIndex(where: { $0.id == id }) {
-                        Button("±") {
-                            if let value = AmountExpressionEvaluator.evaluate(draft.postings[index].amount) {
-                                draft.setAmount(NSDecimalNumber(decimal: -value).stringValue, at: index, catalog: catalog)
-                            } else { draft.postings[index].amount = draft.postings[index].amount == "-" ? "" : "-" }
-                        }.accessibilityLabel("Change amount sign")
-                        ForEach(["÷", "×", "−", "+"], id: \.self) { symbol in
-                            Button(symbol) { ShareAmountKeyboard.insert(symbol) }
-                        }
-                        Button("=") {
-                            if let value = AmountExpressionEvaluator.evaluate(draft.postings[index].amount) {
-                                draft.setAmount(NSDecimalNumber(decimal: value).stringValue, at: index, catalog: catalog)
-                            }
-                        }.accessibilityLabel("Calculate")
-                    }
-                    Spacer()
-                    Button("Done", action: finishTyping)
-                }
+            }
+            .modifier(FinanceKeyboardAccessory(isPresented: focusedAmount != nil || textFocus != nil) {
+                AmountKeyboardToolbar(amount: focusedAmount.map { amountBinding(for: $0.id) },
+                    insertOperator: { focusedAmount?.field?.insertText(AmountKeyboardInput.operatorText($0)) },
+                    done: finishTyping)
+            })
+            .onChange(of: focusedAmount?.id) { _, id in
+                if id != nil { textFocus = nil }
             }
             .disabled(saving).interactiveDismissDisabled()
             .navigationDestination(item: $accountPostingID) { id in
@@ -182,7 +171,17 @@ struct SharedTransactionEditor: View {
             }
         }
     }
-    private func finishTyping() { focusedAmount = nil; textFocus = nil; ShareAmountKeyboard.field?.resignFirstResponder() }
+    private func finishTyping() {
+        focusedAmount?.field?.resignFirstResponder()
+        focusedAmount = nil
+        textFocus = nil
+    }
+    private func amountBinding(for id: UUID) -> Binding<String> {
+        Binding(get: { draft.postings.first { $0.id == id }?.amount ?? "" }, set: { value in
+            guard let index = draft.postings.firstIndex(where: { $0.id == id }) else { return }
+            draft.setAmount(value, at: index, catalog: catalog)
+        })
+    }
     private func removePosting(_ id: UUID) {
         guard draft.postings.count > 2 else { return }
         finishTyping()
@@ -201,12 +200,8 @@ struct SharedTransactionEditor: View {
                     Text(account?.name ?? "Choose Account").foregroundStyle(.primary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).layoutPriority(1).accessibilityIdentifier("shared-transaction-account-\(index)")
-            ShareAmountField(text: Binding(get: { draft.postings.first { $0.id == posting.id }?.amount ?? "" }, set: { value in
-                if let index = draft.postings.firstIndex(where: { $0.id == posting.id }) { draft.setAmount(value, at: index, catalog: catalog) }
-            }), focused: Binding(get: { focusedAmount == posting.id }, set: { active in
-                if active { focusedAmount = posting.id; textFocus = nil }
-                else if focusedAmount == posting.id { focusedAmount = nil }
-            }), identifier: "shared-transaction-amount-\(index)")
+            ShareAmountField(text: amountBinding(for: posting.id), postingID: posting.id,
+                focus: $focusedAmount, identifier: "shared-transaction-amount-\(index)")
                 .frame(width: amountWidth).frame(minHeight: 32)
             Menu {
                 Button("Account Currency") {
@@ -275,20 +270,18 @@ private struct ShareAccountPicker: View {
     }
 }
 
-@MainActor
-private enum ShareAmountKeyboard {
-    static weak var field: UITextField?
-    static func insert(_ symbol: String) {
-        let value = ["÷": "/", "×": "*", "−": "-"][symbol] ?? symbol
-        field?.insertText(value)
-        field?.sendActions(for: .editingChanged)
-    }
+/// Keep native caret and selection handling local to this share editor.
+private struct ShareAmountFocus {
+    let id: UUID
+    weak var field: UITextField?
 }
+
 /// Start amount editing at the end without using UIApplication
 /// (which is unavailable inside a share extension).
 private struct ShareAmountField: UIViewRepresentable {
     @Binding var text: String
-    @Binding var focused: Bool
+    let postingID: UUID
+    @Binding var focus: ShareAmountFocus?
     let identifier: String
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextField {
@@ -308,8 +301,14 @@ private struct ShareAmountField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
         field.accessibilityIdentifier = identifier
-        if field.text != text { field.text = text }
-        if !focused && field.isFirstResponder { field.resignFirstResponder() }
+        if field.text != text {
+            field.text = text
+            if field.isFirstResponder {
+                // After = or ±, continue arithmetic at the end of the result.
+                field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+            }
+        }
+        if focus?.field !== field && field.isFirstResponder { field.resignFirstResponder() }
     }
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: ShareAmountField
@@ -329,16 +328,14 @@ private struct ShareAmountField: UIViewRepresentable {
             return true
         }
         func textFieldDidBeginEditing(_ field: UITextField) {
-            ShareAmountKeyboard.field = field
-            parent.focused = true
+            parent.focus = ShareAmountFocus(id: parent.postingID, field: field)
             DispatchQueue.main.async { [weak field] in
                 guard let field, field.isFirstResponder, field.selectedTextRange?.isEmpty == true else { return }
                 field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
             }
         }
         func textFieldDidEndEditing(_ field: UITextField) {
-            if ShareAmountKeyboard.field === field { ShareAmountKeyboard.field = nil }
-            parent.focused = false
+            if parent.focus?.field === field { parent.focus = nil }
         }
     }
 }

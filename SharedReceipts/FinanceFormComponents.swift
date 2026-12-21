@@ -124,3 +124,83 @@ struct CompactGroupedFormStyle: ViewModifier {
 extension View {
     func compactGroupedForm(sectionSpacing: CGFloat = 20) -> some View { modifier(CompactGroupedFormStyle(sectionSpacing: sectionSpacing)) }
 }
+
+/// The system share sheet can omit a .keyboard toolbar. Keep the controls in
+/// the editor's safe area so they stay above the keyboard in both hosts.
+struct FinanceKeyboardAccessory<Accessory: View>: ViewModifier {
+    let isPresented: Bool
+    @ViewBuilder let accessory: () -> Accessory
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if isPresented {
+                accessory()
+                    .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .overlay(alignment: .top) { Divider() }
+            }
+        }
+    }
+}
+
+@MainActor
+enum AmountKeyboardInput {
+    static func operatorText(_ symbol: String) -> String {
+        symbol == "−" ? "-" : symbol
+    }
+
+    static func togglingSign(of text: String) -> String? {
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "": return "-"
+        case "-", "−": return ""
+        default: return decimalFromInput(text).map { decimalInputString(-$0) }
+        }
+    }
+}
+
+struct AmountKeyboardToolbar: View {
+    let amount: Binding<String>?
+    let insertOperator: (String) -> Void
+    let done: () -> Void
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let amount {
+                key("±", highlighted: true) {
+                    if let result = AmountKeyboardInput.togglingSign(of: amount.wrappedValue) {
+                        amount.wrappedValue = result
+                    }
+                }.accessibilityLabel("Change amount sign")
+                ForEach(["÷", "×", "−", "+"], id: \.self) { symbol in
+                    key(symbol) { insertOperator(symbol) }
+                }
+                key("=", highlighted: true) {
+                    if let value = decimalFromInput(amount.wrappedValue) {
+                        amount.wrappedValue = decimalInputString(value)
+                    }
+                }.accessibilityLabel("Calculate")
+            } else { Spacer() }
+            Button(action: done) {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 20)).frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Done")
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func key(_ symbol: String, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(symbol).font(.system(size: 26, weight: .medium))
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(highlighted ? Color.white : Color.primary)
+                .background(highlighted ? Color.blue : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("amount-key-\(symbol)")
+    }
+}

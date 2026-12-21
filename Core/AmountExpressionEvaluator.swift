@@ -347,3 +347,13 @@ private extension Decimal {
         return status.isAcceptableForAmountEntry ? result : nil
     }
 }
+
+func decimalFromInput(_ value: String) -> Decimal? {
+    AmountExpressionEvaluator.evaluate(value)
+}
+
+func decimalInputString(_ amount: Decimal) -> String {
+    let text = NSDecimalNumber(decimal: amount).stringValue
+    if !text.contains(".") { return text + ".00" }
+    return text
+}

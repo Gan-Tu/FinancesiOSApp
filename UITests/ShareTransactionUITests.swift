@@ -61,20 +61,66 @@ final class ShareTransactionUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         amount.typeText("24.99")
         XCTAssertEqual(amount.value as? String, "-24.99")
-        // Exercise refocusing without depending on the system share host's
-        // keyboard toolbar, which is not exposed in this UI test.
-        app.buttons["transaction-date-toggle"].tap()
-        app.buttons["transaction-date-toggle"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
 
         amount.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        amount.typeText("-2")
+        app.buttons["amount-key-−"].tap()
+        amount.typeText("2")
         XCTAssertEqual(amount.value as? String, "-24.99-2")
         XCTAssertEqual(app.textFields["shared-transaction-amount-1"].value as? String, "26.99")
         app.buttons["receipt-share-save"].tap()
         assertReturnedToHost(app)
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "\(baseline + 1) transactions"), object: app.staticTexts["share-qa-transaction-count"])
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+    }
+
+    func testScreenshotShareCalculatorFollowsAmountFocusAndBalancesSignChanges() {
+        let app = launchShare()
+        openExtension(app)
+        let first = app.textFields["shared-transaction-amount-0"]
+        let second = app.textFields["shared-transaction-amount-1"]
+        first.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        for symbol in ["±", "÷", "×", "−", "+", "="] {
+            let key = app.buttons["amount-key-\(symbol)"]
+            XCTAssertTrue(key.isHittable)
+            XCTAssertGreaterThanOrEqual(key.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(key.frame.height, 44)
+        }
+        let sign = app.buttons["amount-key-±"]
+        sign.tap()
+        first.typeText("12")
+        XCTAssertEqual(first.value as? String, "12", "The initial minus sign can be cleared")
+        app.buttons["amount-key-×"].tap()
+        sign.tap()
+        XCTAssertEqual(first.value as? String, "12×", "An incomplete calculation must survive a sign tap")
+        first.typeText("3")
+        app.buttons["amount-key-="].tap()
+        XCTAssertEqual(first.value as? String, "36.00")
+        XCTAssertEqual(second.value as? String, "-36")
+
+        second.tap()
+        sign.tap()
+        XCTAssertEqual(second.value as? String, "36.00")
+        XCTAssertEqual(first.value as? String, "-36")
+        app.buttons["amount-key-÷"].tap()
+        second.typeText("4")
+        app.buttons["amount-key-="].tap()
+        XCTAssertEqual(second.value as? String, "9.00")
+        XCTAssertEqual(first.value as? String, "-9")
+        XCTAssertTrue(app.buttons["receipt-share-save"].isEnabled)
+
+        app.buttons["Done"].tap()
+        XCTAssertTrue(sign.waitForNonExistence(timeout: 5))
+        app.textFields["Payee"].tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
+        XCTAssertFalse(sign.exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["receipt-share-cancel"].tap()
+        assertReturnedToHost(app)
     }
 
     func testSwipeDeletesFocusedSplitPostingAndSavesRemainingAccounts() {

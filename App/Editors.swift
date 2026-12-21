@@ -21,13 +21,12 @@ extension TransactionDraft {
     }
 }
 
-@MainActor
-enum AmountKeyboardInput {
+extension AmountKeyboardInput {
     static func insertOperator(_ symbol: String) {
         // Use the active field's native selection/caret and editing events so
         // SwiftUI updates the draft and its balancing posting just as typing does.
         UIApplication.shared.sendAction(#selector(UIKeyInput.insertText(_:)), to: nil,
-            from: symbol == "−" ? "-" : symbol, for: nil)
+            from: operatorText(symbol), for: nil)
     }
 
     static func moveAfterLoneSign() {
@@ -36,14 +35,6 @@ enum AmountKeyboardInput {
 
     static func moveToEndOnFocus() {
         UIApplication.shared.sendAction(#selector(UIResponder.moveToEndOfAmountOnFocus), to: nil, from: nil, for: nil)
-    }
-
-    static func togglingSign(of text: String) -> String? {
-        switch text.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "": return "-"
-        case "-", "−": return ""
-        default: return decimalFromInput(text).map { decimalInputString(-$0) }
-        }
     }
 }
 
@@ -422,9 +413,7 @@ struct TransactionEditorView: View {
                     else { draft.payee = text }
                 }, done: { focusedField = nil })
         } else {
-            AmountKeyboardToolbar(showOperators: focusedAmountID != nil,
-                negate: { calculate(negate: true) }, insertOperator: insertOperator,
-                calculate: { calculate() }, done: { focusedField = nil })
+            AmountKeyboardToolbar(amount: focusedAmountBinding, insertOperator: insertOperator, done: { focusedField = nil })
         }
     }
 
@@ -437,13 +426,12 @@ struct TransactionEditorView: View {
         AmountKeyboardInput.insertOperator(symbol)
     }
 
-    private func calculate(negate: Bool = false) {
-        guard let index = draft.postings.firstIndex(where: { $0.id == focusedAmountID }) else { return }
-        let text = draft.postings[index].amount
-        let result = negate ? AmountKeyboardInput.togglingSign(of: text)
-            : decimalFromInput(text).map(decimalInputString)
-        guard let result else { return }
-        updateAmount(result, at: index)
+    private var focusedAmountBinding: Binding<String>? {
+        guard let id = focusedAmountID else { return nil }
+        return Binding(get: { draft.postings.first { $0.id == id }?.amount ?? "" }, set: { value in
+            guard let index = draft.postings.firstIndex(where: { $0.id == id }) else { return }
+            updateAmount(value, at: index)
+        })
     }
 
     private func save(scope: RecurringJournalEditor.Scope) {
@@ -478,45 +466,6 @@ struct TransactionEditorView: View {
         } catch { store.validationError = ValidationError(message: error.localizedDescription) }
     }
 
-}
-
-private struct AmountKeyboardToolbar: View {
-    let showOperators: Bool
-    let negate: () -> Void
-    let insertOperator: (String) -> Void
-    let calculate: () -> Void
-    let done: () -> Void
-
-    var body: some View {
-        HStack(spacing: 3) {
-            if showOperators {
-                key("±", highlighted: true, action: negate)
-                ForEach(["÷", "×", "−", "+"], id: \.self) { symbol in
-                    key(symbol) { insertOperator(symbol) }
-                }
-                key("=", highlighted: true, action: calculate)
-            } else { Spacer() }
-            Button(action: done) {
-                Image(systemName: "keyboard.chevron.compact.down")
-                    .font(.system(size: 20)).frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Done")
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func key(_ symbol: String, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(symbol).font(.system(size: 26, weight: .medium))
-                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(highlighted ? Color.white : Color.primary)
-                .background(highlighted ? Color.blue : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
-        }
-        .accessibilityIdentifier("amount-key-\(symbol)")
-    }
 }
 
 struct PostingEditorRow: View {
@@ -1056,7 +1005,7 @@ struct TemplateEditorView: View {
                     else { draft.payee = text }
                 }, done: { focusedField = nil })
         } else {
-            AmountKeyboardToolbar(showOperators: false, negate: {}, insertOperator: { _ in }, calculate: {}, done: { focusedField = nil })
+            AmountKeyboardToolbar(amount: nil, insertOperator: { _ in }, done: { focusedField = nil })
         }
     }
 }

@@ -184,13 +184,3 @@ func moneyString(_ amount: Decimal, symbol: String = "USD") -> String {
 func dateString(_ date: Date, format: AppDateFormat) -> String {
     FormatterCache.dateString(date, format: format)
 }
-
-func decimalFromInput(_ value: String) -> Decimal? {
-    AmountExpressionEvaluator.evaluate(value)
-}
-
-func decimalInputString(_ amount: Decimal) -> String {
-    let text = NSDecimalNumber(decimal: amount).stringValue
-    if !text.contains(".") { return text + ".00" }
-    return text
-}
