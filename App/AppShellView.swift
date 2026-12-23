@@ -135,14 +135,17 @@ struct AppShellView: View {
             }
         }
         .background {
-            LockPresentationShield(store: store, isLocked: store.requiresUnlock)
+            LockPresentationShield(store: store, isLocked: store.requiresUnlock,
+                                   isCovered: store.isPasswordLockEnabled && scenePhase != .active)
                 .frame(width: 0, height: 0)
         }
         .onChange(of: scenePhase, initial: true) {
             assistant.setForeground(scenePhase == .active, isBackground: scenePhase == .background)
-            store.setSceneActive(scenePhase == .active, sceneID: sceneID)
-            if scenePhase != .active { store.lockApp() }
-            else {
+            store.setSceneActive(scenePhase == .active, sceneID: sceneID, isBackground: scenePhase == .background)
+            // A system prompt, Control Center, or the app switcher only covers
+            // the journals. Leaving the app asks for the password again.
+            if scenePhase == .background { store.lockAfterLeaving() }
+            else if scenePhase == .active {
                 if !AIInferencePolicy.blocksNetwork {
                     Task { try? await ReceiptAnalysisClient.shared.renewSession(endpoint: ReceiptAISettings.load().endpoint) }
                 }
@@ -411,6 +414,8 @@ private struct TransactionTemplatePicker: View {
 private struct LockPresentationShield: UIViewRepresentable {
     let store: MobileLedgerStore
     let isLocked: Bool
+    /// Hides the journals from the app switcher without asking for the password.
+    let isCovered: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeUIView(context: Context) -> AnchorView {
@@ -422,7 +427,7 @@ private struct LockPresentationShield: UIViewRepresentable {
     }
     func updateUIView(_ view: AnchorView, context: Context) {
         context.coordinator.attach(to: view.window)
-        context.coordinator.update(isLocked: isLocked)
+        context.coordinator.update(isLocked: isLocked, isCovered: isCovered)
     }
     static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
         view.windowChanged = nil
@@ -441,6 +446,8 @@ private struct LockPresentationShield: UIViewRepresentable {
         let store: MobileLedgerStore
         weak var originalWindow: UIWindow?
         private var shieldWindow: UIWindow?
+        private var coverWindow: UIWindow?
+        private var isCovered = false
         private var previousInteractionEnabled = true
         private var previousAccessibilityHidden = false
 
@@ -451,10 +458,16 @@ private struct LockPresentationShield: UIViewRepresentable {
                 hide()
                 originalWindow = window
             }
-            update(isLocked: store.requiresUnlock)
+            update(isLocked: store.requiresUnlock, isCovered: isCovered)
         }
-        func update(isLocked: Bool) {
-            guard isLocked else { hide(); return }
+        func update(isLocked: Bool, isCovered: Bool) {
+            self.isCovered = isCovered
+            guard isLocked else {
+                hideLock()
+                if isCovered { showCover() } else { hideCover() }
+                return
+            }
+            defer { hideCover() }
             guard shieldWindow == nil, let originalWindow, let scene = originalWindow.windowScene else { return }
             originalWindow.endEditing(true)
             previousInteractionEnabled = originalWindow.isUserInteractionEnabled
@@ -470,7 +483,25 @@ private struct LockPresentationShield: UIViewRepresentable {
             shieldWindow = window
             window.makeKeyAndVisible()
         }
-        func hide() {
+        /// Never becomes the key window, so the keyboard, focus, and any open
+        /// editor are exactly as they were when the cover goes away.
+        private func showCover() {
+            guard coverWindow == nil, let originalWindow, let scene = originalWindow.windowScene else { return }
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1)
+            window.overrideUserInterfaceStyle = originalWindow.traitCollection.userInterfaceStyle
+            window.isUserInteractionEnabled = false
+            window.rootViewController = UIHostingController(rootView: PrivacyCoverView())
+            window.isHidden = false
+            coverWindow = window
+        }
+        private func hideCover() {
+            coverWindow?.isHidden = true
+            coverWindow?.rootViewController = nil
+            coverWindow = nil
+        }
+        func hide() { hideLock(); hideCover() }
+        private func hideLock() {
             guard let window = shieldWindow else { return }
             window.endEditing(true)
             window.isHidden = true
@@ -483,8 +514,21 @@ private struct LockPresentationShield: UIViewRepresentable {
     }
 }
 
+private struct PrivacyCoverView: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color(uiColor: .systemGroupedBackground)).ignoresSafeArea()
+            Image(systemName: "lock.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(.blue)
+        }.accessibilityHidden(true)
+    }
+}
+
 private struct LockedAppView: View {
     @EnvironmentObject private var store: MobileLedgerStore
+    @ObservedObject private var biometrics = BiometricUnlock.shared
+    /// The system prompt makes the app inactive and active again. Offer it once
+    /// per lock so declining it leaves the password field alone.
+    @State private var offeredBiometrics = false
     @State private var password = ""
     @State private var passwordError: String?
 
@@ -523,10 +567,34 @@ private struct LockedAppView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(password.isEmpty)
+                if biometrics.isEnabled, let name = biometrics.name {
+                    Button("Use \(name)") { Task { await unlockWithBiometrics() } }
+                        .disabled(biometrics.isAuthenticating)
+                }
             }
             .padding(24)
             .frame(maxWidth: 320)
         }
+        .task { await offerBiometrics() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await offerBiometrics() }
+        }
+    }
+
+    private func offerBiometrics() async {
+        // The lock appears while the app is leaving; wait until it is back.
+        guard biometrics.isEnabled, !offeredBiometrics, UIApplication.shared.applicationState == .active else { return }
+        offeredBiometrics = true
+        await unlockWithBiometrics()
+    }
+
+    private func unlockWithBiometrics() async {
+        do {
+            try await biometrics.unlock(store)
+            passwordError = nil
+        } catch BiometricUnlock.Failure.enrollmentChanged {
+            passwordError = "Face ID or Touch ID changed on this device. Enter your password, then turn it on again in Settings."
+        } catch { /* The password field stays available. */ }
     }
 
     private func unlock() {

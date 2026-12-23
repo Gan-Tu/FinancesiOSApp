@@ -224,9 +224,12 @@ final class AssistantTools {
         }))
     }
     func page(_ rows: [AssistantJSON], _ a: AssistantJSON, revision: String? = nil) throws -> AssistantJSON {
+        try page(rows, a, revision: revision) { $0 }
+    }
+    func page<Row>(_ rows: [Row], _ a: AssistantJSON, revision: String? = nil, encode: (Row) throws -> AssistantJSON) throws -> AssistantJSON {
         let rev = revision ?? snapshot, offset = a["offset"].int ?? 0, limit = a["limit"].int ?? 50
         if offset > 0 { guard a["snapshot_revision"].string == rev else { throw AssistantFailure("snapshot_changed", "The data changed. Restart pagination at offset zero.") } }
-        let result = Array(rows.dropFirst(offset).prefix(limit)), next = offset + result.count
+        let result = try rows.dropFirst(offset).prefix(limit).map(encode), next = offset + result.count
         return .object(["items": .array(result), "total": .number(Double(rows.count)), "snapshot_revision": .string(rev), "next_offset": next < rows.count ? .number(Double(next)) : .null])
     }
     func checkRevision<T: Encodable>(_ row: T, _ a: AssistantJSON) throws {
@@ -266,8 +269,9 @@ final class AssistantTools {
         }
         return try date(.string(text))
     }
-    func day(_ date: Date) -> String {
-        let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f.string(from: date)
+    func day(_ date: Date) -> String { dayFormatter().string(from: date) }
+    private func dayFormatter() -> DateFormatter {
+        let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
     }
     func decimal(_ value: AssistantJSON) throws -> Decimal {
         guard let text = value.string, text.range(of: "^[+-]?[0-9]+(?:\\.[0-9]+)?$", options: .regularExpression) != nil,
@@ -314,7 +318,10 @@ final class AssistantTools {
     }
     func read(_ name: String, _ a: AssistantJSON) throws -> AssistantJSON {
         if name == "get_transaction" { return try transactionValue(transaction(a["id"])) }
-        if name == "list_transactions" || name == "search_entries" { return try page(filtered(a, defaultFuture: name != "search_entries").map(transactionValue), a) }
+        if name == "list_transactions" || name == "search_entries" {
+            // Encode only the requested page; each value also carries a digest.
+            return try page(filtered(a, defaultFuture: name != "search_entries"), a, encode: transactionValue)
+        }
         if name == "list_attachments" {
             let tx = try transaction(a["transaction"])
             return .object(["transaction": .string(tx.id.uuidString), "revision": .string(try AssistantJSON.modelDigest(tx)), "items": .array(try (tx.attachment?.assets ?? []).map(entity))])
@@ -350,13 +357,15 @@ final class AssistantTools {
         let txs = try filtered(filters, defaultFuture: false), ledger = try journal(a)
         let selected = try a["account"].string.map { _ in try account(a["account"], ledger: ledger).id }
         let targets = store.data.accounts.filter { $0.ledgerID == ledger && (selected == nil || $0.id == selected) }
+        // Total every account once, then combine the ones each row covers.
+        var direct: [UUID: [String: Decimal]] = [:]
+        for tx in txs { for p in tx.postings {
+            direct[p.accountID, default: [:]][postingCurrency(p, ledger: ledger)?.uuidString ?? "unspecified", default: 0] += p.amount
+        } }
         let rows = targets.map { account -> AssistantJSON in
             let ids = a["include_children"].bool == false ? Set([account.id]) : descendants(account.id)
             var totals: [String: Decimal] = [:]
-            for tx in txs { for p in tx.postings where ids.contains(p.accountID) {
-                let c = postingCurrency(p, ledger: ledger)?.uuidString ?? "unspecified"
-                totals[c, default: 0] += p.amount
-            } }
+            for id in ids { for (currency, amount) in direct[id] ?? [:] { totals[currency, default: 0] += amount } }
             return .object(["id": .string(account.id.uuidString), "name": .string(account.name), "balances": .array(totals.keys.sorted().map { key in
                 .object(["currency_id": .string(key), "symbol": .text(store.commodity(UUID(uuidString: key))?.symbol), "amount": .decimal(totals[key]!)])
             })])
@@ -380,12 +389,14 @@ final class AssistantTools {
                     .object(["account_id": .string(id.uuidString), "name": .text(store.account(id)?.name), "amount": .decimal(categories[id]!)])
                 })])
         }
-        let months = Set(transactions.map { String(day($0.date).prefix(7)) }).sorted()
+        let formatter = dayFormatter()
+        let byMonth = Dictionary(grouping: transactions) { String(formatter.string(from: $0.date).prefix(7)) }
+        let months = byMonth.keys.sorted()
         return .object(["journal_id": .string(ledger.uuidString), "from": a["from"], "to": a["to"],
             "include_future": .bool(a["include_future"].bool ?? false), "currencies": .array(currencies.map { currency in
                 totals(transactions, currencyID: currency.id).setting("currency_id", .string(currency.id.uuidString)).setting("symbol", .string(currency.symbol))
                     .setting("months", .array(months.map { month in
-                        totals(transactions.filter { day($0.date).hasPrefix(month) }, currencyID: currency.id).setting("month", .string(month))
+                        totals(byMonth[month] ?? [], currencyID: currency.id).setting("month", .string(month))
                     }))
             }), "snapshot_revision": .string(snapshot)])
     }

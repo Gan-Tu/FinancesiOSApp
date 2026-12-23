@@ -100,6 +100,61 @@ final class CaptureSuggestionTests: XCTestCase {
         try await store.flushLocalChangesAsync()
     }
 
+    func testCaptureReusesTheLastCategoryForItsMerchantAndMatchesSavedCards() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        storeDirectories.append(directory)
+        let dependencies = CloudKitSyncDependencies(configuration: { nil }, makeClient: { _ in
+            throw ValidationError(message: "Synthetic captures never connect to CloudKit.")
+        }, automaticTriggersEnabled: false)
+        var data = DemoData.fixture()
+        let journalID = try XCTUnwrap(data.selectedLedgerID)
+        let expenses = data.accounts.filter { $0.ledgerID == journalID && $0.kind == .expense && !$0.isGroup }
+        let assets = data.accounts.filter { $0.ledgerID == journalID && $0.kind == .asset && !$0.isGroup }
+        let category = try XCTUnwrap(expenses.last), older = try XCTUnwrap(expenses.first), card = try XCTUnwrap(assets.last)
+        XCTAssertNotEqual(category.id, older.id)
+        for (account, days) in [(older, 9.0), (category, 2.0)] {
+            data.transactions.append(LedgerTransaction(ledgerID: journalID, date: Date().addingTimeInterval(-days * 86400), payee: "test merchant ", note: "", number: "", cleared: true,
+                postings: [Posting(accountID: card.id, commodityID: card.commodityID, amount: -3), Posting(accountID: account.id, commodityID: card.commodityID, amount: 3, listIndex: 1)]))
+        }
+        let store = MobileLedgerStore(supportDirectory: directory, initialData: data, cloudKitSyncDependencies: dependencies)
+        stores.append(store)
+        func draft(_ capture: CaptureSuggestion, cards: [UUID: PaymentAccountMetadata] = [:]) -> TransactionDraft {
+            IncomingTransactionDraftFactory.make(request: .init(suggestion: capture), store: store, cards: cards)
+        }
+        var capture = suggestion()
+        XCTAssertEqual(draft(capture).postings[1].accountID, category.id)
+        XCTAssertNil(draft(capture).postings[0].accountID, "An unknown card is never replaced by a guess")
+        let identities = [card.id: PaymentAccountMetadata(id: card.id, ledgerID: journalID, identities: [PaymentIdentity(label: "Blue Card", last4: "4242")])]
+        for name in ["blue card", "Visa •••• 4242"] {
+            capture.card = name
+            XCTAssertEqual(draft(capture, cards: identities).postings[0].accountID, card.id, name)
+        }
+        let other = try XCTUnwrap(assets.first { $0.id != card.id })
+        var ambiguous = identities
+        ambiguous[other.id] = PaymentAccountMetadata(id: other.id, ledgerID: journalID, identities: [PaymentIdentity(label: "Old Card", last4: "4242")])
+        XCTAssertNil(draft(capture, cards: ambiguous).postings[0].accountID, "Two cards with the same digits need a choice")
+        capture.card = ""
+        XCTAssertEqual(draft(capture).postings[0].accountID, card.id)
+        capture.merchant = "Never seen before"
+        XCTAssertNil(draft(capture).postings[1].accountID, "A new merchant needs a category before it can be saved")
+        try await store.flushLocalChangesAsync()
+    }
+
+    func testOneUnreadableSuggestionDoesNotHideTheOthers() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        storeDirectories.append(directory)
+        let repository = CaptureSuggestionRepository(directory: directory)
+        let capture = suggestion()
+        try await repository.add(capture)
+        let damaged = directory.appendingPathComponent("\(UUID().uuidString).json")
+        try Data("{".utf8).write(to: damaged)
+        let loaded = try await repository.all()
+        let unreadable = await repository.unreadableCount
+        XCTAssertEqual(loaded.map(\.id), [capture.id])
+        XCTAssertEqual(unreadable, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path))
+    }
+
     func testSharedReceiptsDefaultToClearedAndCurrentLocalTimestampOnEachForeground() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeDirectories.append(directory)

@@ -240,6 +240,20 @@ final class ShareTransactionUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
     }
 
+    func testPasswordLockedShareKeepsTheReceiptForReviewInTheApp() {
+        let app = launchShare(locked: true)
+        let baseline = app.staticTexts["share-qa-transaction-count"].label
+        openExtension(app)
+        XCTAssertTrue(app.navigationBars["Save for Review"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["incoming-journal-picker"].exists, "A locked app must not name journals or accounts here")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Locked share"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["receipt-share-save"].tap()
+        XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 15), "The unlocked app opens the saved receipt for review")
+        app.navigationBars["New Transaction"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["share-qa-transaction-count"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["share-qa-transaction-count"].label, baseline)
+    }
+
     func testReceiptAIFailureKeepsEditorUsable() {
         let app = launchShare(ai: true, failure: true)
         openExtension(app)
@@ -266,12 +280,12 @@ final class ShareTransactionUITests: XCTestCase {
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: oldValue.count) + value)
     }
 
-    private func launchShare(ai: Bool = false, failure: Bool = false, hierarchy: Bool = false) -> XCUIApplication {
+    private func launchShare(ai: Bool = false, failure: Bool = false, hierarchy: Bool = false, locked: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--reset-demo", "--demo-native-share", "--demo-share-sheet"]
             + (ai ? ["--demo-share-ai"] : []) + (failure ? ["--demo-share-ai-failure"] : [])
-            + (hierarchy ? ["--demo-hierarchy"] : [])
+            + (hierarchy ? ["--demo-hierarchy"] : []) + (locked ? ["--demo-share-locked"] : [])
         app.launch()
         XCTAssertTrue(app.buttons["Share Unsaved QA Screenshot"].waitForExistence(timeout: 10))
         return app

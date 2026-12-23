@@ -3,6 +3,7 @@ import CloudKit
 import Combine
 import CryptoKit
 import Foundation
+import ImageIO
 import Security
 import UniformTypeIdentifiers
 
@@ -663,6 +664,30 @@ private final class ReceiptSessionObservers {
             ],
         ])
     }
+    /// A camera photo has far more pixels than reading a receipt needs. Send a
+    /// smaller copy; the attached original is never changed. The short side
+    /// decides, so a long receipt or a tall screenshot stays legible.
+    nonisolated static func imageForAnalysis(_ url: URL, shortSide: Double = 1600) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              min(width, height) > shortSide else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int((max(width, height) * shortSide / min(width, height)).rounded()),
+        ]
+        let output = NSMutableData()
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        let original = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return output.length < original ? output as Data : nil
+    }
+
     nonisolated static func multipart(context: Data, assets: [(AttachmentAsset, URL)], boundary: String)
         throws -> Data
     {
@@ -685,15 +710,18 @@ private final class ReceiptSessionObservers {
             guard size <= 20_000_000, total + size <= 40_000_000 else {
                 throw AssistError.attachmentLimit("Receipts may be 20 MB each and 40 MB combined.")
             }
-            let data = try Data(contentsOf: url)
+            let resized = ["pdf"].contains(ext) ? nil : autoreleasepool { Self.imageForAnalysis(url) }
+            let data = try resized ?? Data(contentsOf: url)
             total += data.count
             guard data.count <= 20_000_000, total <= 40_000_000 else {
                 throw AssistError.attachmentLimit("Receipts exceed the attachment limit.")
             }
-            let name = asset.originalFilename.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(
+            let filename = resized == nil ? asset.originalFilename
+                : (asset.originalFilename as NSString).deletingPathExtension + ".jpg"
+            let name = filename.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(
                 of: "\r", with: "_"
             ).replacingOccurrences(of: "\n", with: "_")
-            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+            let mime = resized != nil ? "image/jpeg" : UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
             append(
                 "--\(boundary)\r\nContent-Disposition: form-data; name=\"attachments\"; filename=\"\(name)\"\r\nContent-Type: \(mime)\r\n\r\n"
             )

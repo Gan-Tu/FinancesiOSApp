@@ -47,6 +47,18 @@ final class ShareViewController: UIViewController {
                 guard !finished, !Task.isCancelled else { try await inbox.discard(entry.id); return }
                 let urls = try await inbox.fileURLs(for: entry)
                 guard !finished, !Task.isCancelled else { try await inbox.discard(entry.id); return }
+                if catalog.locked {
+                    let review = LockedShareView(receipts: urls, save: { [weak self] in
+                        guard let self, !self.finished, !self.saving else { throw CancellationError() }
+                        self.saving = true
+                        do { try await inbox.saveForReview(entry) }
+                        catch { self.saving = false; throw error }
+                        self.finished = true
+                        self.extensionContext?.completeRequest(returningItems: nil)
+                    }, cancel: { [weak self] in self?.cancelShare() })
+                    show(UIHostingController(rootView: review), replacing: loading)
+                    return
+                }
                 let analyzer: SharedReceiptAnalyzer
                 #if DEBUG
                 if SharedReceiptStorage.usesDemoInbox {
@@ -65,21 +77,24 @@ final class ShareViewController: UIViewController {
                     self.finished = true
                     self.extensionContext?.completeRequest(returningItems: nil)
                 }, cancel: { [weak self] in self?.cancelShare() })
-                let host = UIHostingController(rootView: editor)
-                addChild(host)
-                host.view.translatesAutoresizingMaskIntoConstraints = false
-                view.addSubview(host.view)
-                NSLayoutConstraint.activate([
-                    host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                    host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    host.view.topAnchor.constraint(equalTo: view.topAnchor),
-                    host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-                ])
-                host.didMove(toParent: self)
-                loading.removeFromSuperview()
+                show(UIHostingController(rootView: editor), replacing: loading)
             } catch is CancellationError { }
             catch { if !finished { status.text = error.localizedDescription } }
         }
+    }
+
+    private func show(_ host: UIViewController, replacing loading: UIView) {
+        addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
+        loading.removeFromSuperview()
     }
 
     @objc private func cancelShare() {
@@ -94,6 +109,44 @@ final class ShareViewController: UIViewController {
                 let alert = UIAlertController(title: "Could Not Cancel", message: error.localizedDescription, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 present(alert, animated: true)
+            }
+        }
+    }
+}
+
+/// Password Lock keeps journal and account names out of other apps, so there is
+/// nothing to pick here. The receipt itself can still be kept for later.
+private struct LockedShareView: View {
+    let receipts: [URL]
+    let save: () async throws -> Void
+    let cancel: () -> Void
+    @State private var saving = false
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(receipts, id: \.self) { Label($0.lastPathComponent, systemImage: "doc.richtext").lineLimit(2) }
+                } header: { Text("Receipts") } footer: {
+                    Text("Password Lock keeps your journals private in other apps. Save the receipt now, then open Finances to finish the transaction.")
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+            }
+            .navigationTitle("Save for Review").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel).disabled(saving).accessibilityIdentifier("receipt-share-cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        saving = true
+                        Task { @MainActor in
+                            do { try await save() }
+                            catch { failure = error.localizedDescription; saving = false }
+                        }
+                    }.disabled(saving).accessibilityIdentifier("receipt-share-save")
+                }
             }
         }
     }

@@ -31,10 +31,18 @@ final class IncomingCaptureSaveTests: XCTestCase {
         return (store, root, IncomingTransactionRequest(suggestion: suggestion))
     }
 
+    /// A new merchant has no category yet, so the reviewer chooses one.
+    private func reviewedDraft(_ request: IncomingTransactionRequest, _ store: MobileLedgerStore) -> TransactionDraft {
+        var draft = IncomingTransactionDraftFactory.make(request: request, store: store)
+        XCTAssertNil(draft.postings[1].accountID)
+        draft.postings[1].accountID = store.leafAccountNodes(ledgerID: draft.ledgerID!).map(\.account).first { $0.kind == .expense }?.id
+        return draft
+    }
+
     func testStaleCaptureCannotOverwriteCommittedNotesAmountsOrReceiptsEvenAfterReopen() async throws {
         let (store, root, request) = try fixture()
-        var corrected = IncomingTransactionDraftFactory.make(request: request, store: store)
-        let stale = IncomingTransactionDraftFactory.make(request: request, store: store)
+        var corrected = reviewedDraft(request, store)
+        let stale = reviewedDraft(request, store)
         XCTAssertEqual(corrected.saveOperationID, stale.saveOperationID)
         XCTAssertNotEqual(corrected.incomingEditorSessionID, stale.incomingEditorSessionID)
         corrected.payee = "Corrected merchant"; corrected.note = "User's corrected notes"
@@ -60,8 +68,8 @@ final class IncomingCaptureSaveTests: XCTestCase {
 
     func testIncomingCaptureRemainsCreateOnceWhenPersistenceBaselineWasInvalidated() async throws {
         let (store, _, request) = try fixture()
-        let initial = IncomingTransactionDraftFactory.make(request: request, store: store)
-        var stale = IncomingTransactionDraftFactory.make(request: request, store: store)
+        let initial = reviewedDraft(request, store)
+        var stale = reviewedDraft(request, store)
         stale.note = "Must not replace the committed note"
         let saved = await store.saveTransactionAndFlushAsync(initial)
         XCTAssertTrue(saved)
@@ -79,8 +87,8 @@ final class IncomingCaptureSaveTests: XCTestCase {
 
     func testStaleCaptureCannotRecreateAnIntentionallyDeletedConversion() async throws {
         let (store, root, request) = try fixture()
-        let initial = IncomingTransactionDraftFactory.make(request: request, store: store)
-        let stale = IncomingTransactionDraftFactory.make(request: request, store: store)
+        let initial = reviewedDraft(request, store)
+        let stale = reviewedDraft(request, store)
         let saved = await store.saveTransactionAndFlushAsync(initial)
         XCTAssertTrue(saved)
         store.deleteTransaction(initial.saveOperationID)
@@ -94,8 +102,8 @@ final class IncomingCaptureSaveTests: XCTestCase {
 
     func testConcurrentCaptureEditorsDoNotReportTwoSuccessfulSaves() async throws {
         let (store, _, request) = try fixture()
-        var first = IncomingTransactionDraftFactory.make(request: request, store: store)
-        var second = IncomingTransactionDraftFactory.make(request: request, store: store)
+        var first = reviewedDraft(request, store)
+        var second = reviewedDraft(request, store)
         first.note = "First editor"; second.note = "Second editor"
         let firstTask = Task { await store.saveTransactionAndFlushAsync(first) }
         let secondTask = Task { await store.saveTransactionAndFlushAsync(second) }

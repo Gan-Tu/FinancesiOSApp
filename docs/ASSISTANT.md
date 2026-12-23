@@ -50,6 +50,8 @@ npm run build
 - The bundled 44-tool contract is exported from the canonical web catalog. Native finance commands reuse `MobileLedgerStore` operations and exact decimal strings.
 - Hosted tool search defers finance and conversation-title tools; only app context is eager. Discovery state stays in signed continuations, and discovery-only steps continue inference before local actions execute.
 - SQLite `assistant_actions` commits action results in the same transaction as ledger/outbox changes. It is the authority after a lost reply. `assistant_history` contains local-only 30-day checkpoints. Neither table is part of CloudKit envelopes or portable finance backups.
+- Replacing a receipt file and editing this and future occurrences of a series also stop for approval. The app adds these two checks itself (`AssistantTools.needsApproval`); the shared contract is unchanged.
+- Receipt photos whose short side exceeds 1,600 pixels are sent to receipt analysis as smaller JPEG copies. Attached originals and PDFs are untouched.
 - Pending intents must be durable before execution. Resume rechecks identity, current record revisions, and approval fingerprints. Cancel Remaining reconciles committed receipts before marking unfinished calls cancelled.
 - Pausing stops new execution. Already-started atomic commits finish or roll back. A stopped run never implies an undo.
 - Local identity verification precedes showing history. Gateway failure does not hide already verified local history. Account changes cancel and hide account-specific state.

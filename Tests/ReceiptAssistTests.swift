@@ -278,6 +278,34 @@ private actor AssistTestTransport: CloudKitSyncTransport {
         } catch { XCTAssertEqual(store.metadata[value.id], changed) }
     }
 
+    func testLargePhotosAreReducedForAnalysisWithoutTouchingTheOriginal() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func image(_ name: String, _ size: CGSize) throws -> URL {
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            let bytes = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 1) { context in
+                for index in 0..<200 {
+                    UIColor(hue: CGFloat(index) / 200, saturation: 1, brightness: 1, alpha: 1).setFill()
+                    context.fill(CGRect(x: 0, y: size.height * CGFloat(index) / 200, width: size.width, height: size.height / 200))
+                }
+            }
+            let url = folder.appendingPathComponent(name); try bytes.write(to: url); return url
+        }
+        let photo = try image("photo.jpg", CGSize(width: 3024, height: 4032)), original = try Data(contentsOf: photo)
+        let reduced = try XCTUnwrap(ReceiptAnalysisClient.imageForAnalysis(photo))
+        let size = try XCTUnwrap(UIImage(data: reduced)?.size)
+        XCTAssertEqual(min(size.width, size.height), 1600, accuracy: 1)
+        XCTAssertEqual(size.height / size.width, 4032.0 / 3024.0, accuracy: 0.01)
+        XCTAssertLessThan(reduced.count, original.count)
+        XCTAssertNil(ReceiptAnalysisClient.imageForAnalysis(try image("long.jpg", CGSize(width: 1100, height: 5000))), "A long narrow receipt keeps every pixel")
+        let asset = AttachmentAsset(originalFilename: "photo.heic", storedPath: "photo.jpg", sizeBytes: Int64(original.count))
+        let body = try ReceiptAnalysisClient.multipart(context: Data("{}".utf8), assets: [(asset, photo)], boundary: "test")
+        XCTAssertNotNil(body.range(of: Data("filename=\"photo.jpg\"\r\nContent-Type: image/jpeg".utf8)))
+        XCTAssertLessThan(body.count, original.count)
+        XCTAssertEqual(try Data(contentsOf: photo), original)
+    }
+
     func testAttachmentCountLimitAndModelEfforts() throws {
         let asset = AttachmentAsset(originalFilename: "image.png", storedPath: "image.png", sizeBytes: 1)
         XCTAssertThrowsError(

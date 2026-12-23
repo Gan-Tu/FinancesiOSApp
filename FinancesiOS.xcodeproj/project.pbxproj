@@ -88,6 +88,7 @@
 		6D9A7D460AFD412EAA0FBBA0 /* AsyncRecurrencePersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 600C8341210C80036086F4C1 /* AsyncRecurrencePersistenceTests.swift */; };
 		70FB4B7AE61BC0925F27E2ED /* AccountColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = E452C9FB3990874ED22CE41B /* AccountColors.swift */; };
 		72112E529D976720A45E9888 /* AmountExpressionEvaluator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2918BF16A82E35047FA336 /* AmountExpressionEvaluator.swift */; };
+		730EF9A88015F22577C83225 /* BiometricUnlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDCB1B53520A0C8F3106C30A /* BiometricUnlockTests.swift */; };
 		76DD34203ABCAF1EC1F75CC2 /* MobileAsyncPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDEA9136549517FFF5BB7CD5 /* MobileAsyncPersistenceTests.swift */; };
 		772F654A718A6490F3535A84 /* SplitEditorIntegrityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6588394D92E93BA825B5734 /* SplitEditorIntegrityUITests.swift */; };
 		77984F88921E1D563B837C5B /* HiddenJournalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E049D5A25B6E0E4121652A89 /* HiddenJournalsView.swift */; };
@@ -152,6 +153,7 @@
 		BC2CFEC2B20AEFEC03B23F02 /* BackupArchiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5403346BB22199DDE0FB93 /* BackupArchiveTests.swift */; };
 		BF90E29FF5A6F00F664E3265 /* AccountMovePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19F24D00A92B6D0791D7A981 /* AccountMovePlan.swift */; };
 		C246CDB777BB1CFCA76F34C3 /* SplitTransactionPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1FE3DE5514FEA9ED9E3E096 /* SplitTransactionPersistenceTests.swift */; };
+		C34648A9EC446A8A0F8EEAB8 /* BiometricUnlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22C8BEDE31A647DEEC35FD71 /* BiometricUnlock.swift */; };
 		C36451EF1DEF7CF616E62355 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 5AFE5B861B06CC23242E7B41 /* ZIPFoundation */; };
 		C3C1FBF76AFE2FA56CE79FF4 /* CloudKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 08BF3F396D78651E71F52BE0 /* CloudKit.framework */; };
 		C5ADF8CB6D5A38D3FB95D432 /* CompanionParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BF5FDC8D25578E85C46179B /* CompanionParityTests.swift */; };
@@ -267,6 +269,7 @@
 		1B85FD7FA47F57535C951DA5 /* SharedReceiptInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedReceiptInbox.swift; sourceTree = "<group>"; };
 		1DA0031D15825CFF57817DEF /* StartupTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupTiming.swift; sourceTree = "<group>"; };
 		21B989D67F448714EB5C9FC8 /* ReceiptAttachmentSaveStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiptAttachmentSaveStateTests.swift; sourceTree = "<group>"; };
+		22C8BEDE31A647DEEC35FD71 /* BiometricUnlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricUnlock.swift; sourceTree = "<group>"; };
 		2450221776AACEC708EE3450 /* AssistantGateway.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantGateway.swift; sourceTree = "<group>"; };
 		249A40D26106636B2DB37E52 /* AssistantPreferencesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantPreferencesStore.swift; sourceTree = "<group>"; };
 		24ED3D7B11C16498B8799B27 /* CloudKitJournalSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitJournalSyncCoordinator.swift; sourceTree = "<group>"; };
@@ -365,6 +368,7 @@
 		CC2E67AF8B95C25562C34B4C /* HistoricalTextSuggestionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalTextSuggestionUITests.swift; sourceTree = "<group>"; };
 		CCBDFF5A7BA12D148161FF03 /* LayoutAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutAuditTests.swift; sourceTree = "<group>"; };
 		CDC4708B5A5D820BA005DE30 /* HistoricalTextSuggestionToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalTextSuggestionToolbar.swift; sourceTree = "<group>"; };
+		CDCB1B53520A0C8F3106C30A /* BiometricUnlockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricUnlockTests.swift; sourceTree = "<group>"; };
 		CDEA9136549517FFF5BB7CD5 /* MobileAsyncPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAsyncPersistenceTests.swift; sourceTree = "<group>"; };
 		CEB4BFC9144352620F8B0F32 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		CFF22E2378EFDE6FD5DD2E12 /* UUIDOrdering.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UUIDOrdering.swift; sourceTree = "<group>"; };
@@ -459,6 +463,7 @@
 				57F862B1CEAD0E340AAB608C /* AssistantTools.swift */,
 				464BECC3F498DA5556658650 /* AssistantView.swift */,
 				F2F6685EDA1D3541AFD7FD6C /* BackupTransfer.swift */,
+				22C8BEDE31A647DEEC35FD71 /* BiometricUnlock.swift */,
 				A28F865AE186E9BDF8486D20 /* CaptureEntryViews.swift */,
 				3F97AF51BFB8193F170361BC /* CaptureSuggestions.swift */,
 				25974F9B7E22B3998E791C21 /* CloudKitLiveVerificationScene.swift */,
@@ -563,6 +568,7 @@
 				75D95CF8AF0F4F1544A5FF86 /* AsyncInteractionLatencyBenchmarks.swift */,
 				600C8341210C80036086F4C1 /* AsyncRecurrencePersistenceTests.swift */,
 				4D5403346BB22199DDE0FB93 /* BackupArchiveTests.swift */,
+				CDCB1B53520A0C8F3106C30A /* BiometricUnlockTests.swift */,
 				86319B41F3658D0FEC3491AE /* CaptureSuggestionTests.swift */,
 				BCC8DCD29B30E3C7B6B9188F /* CloudKitJournalSyncTests.swift */,
 				3F186776890C6D747654EC41 /* CloudKitReceiptRecoveryTests.swift */,
@@ -902,6 +908,7 @@
 				8C1F4DC2A63ED79025C6C8C4 /* AsyncInteractionLatencyBenchmarks.swift in Sources */,
 				6D9A7D460AFD412EAA0FBBA0 /* AsyncRecurrencePersistenceTests.swift in Sources */,
 				BC2CFEC2B20AEFEC03B23F02 /* BackupArchiveTests.swift in Sources */,
+				730EF9A88015F22577C83225 /* BiometricUnlockTests.swift in Sources */,
 				509BFD12395C77A04003C24E /* CaptureSuggestionTests.swift in Sources */,
 				DB179CAE25E4A7DAAB398520 /* CloudKitJournalSyncTests.swift in Sources */,
 				98BA9271C60694888714887D /* CloudKitReceiptRecoveryTests.swift in Sources */,
@@ -1004,6 +1011,7 @@
 				2A77E3BE503FBA5EF39D3661 /* AttachmentDuplicator.swift in Sources */,
 				AF2198559A0D8EED7062E677 /* BackupArchive.swift in Sources */,
 				A6ED9B3721FC8F66A8F162FC /* BackupTransfer.swift in Sources */,
+				C34648A9EC446A8A0F8EEAB8 /* BiometricUnlock.swift in Sources */,
 				26E1D8203409FB887A7A4139 /* CaptureEntryViews.swift in Sources */,
 				162BD739ED57935732EEFF33 /* CaptureSuggestions.swift in Sources */,
 				37B0B91913EFFBACC0CF6534 /* CloudKitConflictReview.swift in Sources */,

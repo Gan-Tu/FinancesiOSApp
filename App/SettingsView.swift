@@ -415,6 +415,7 @@ struct SecuritySettingsView: View {
     @State private var currentPassword = ""
     @State private var newPassword = ""
     @State private var confirmPassword = ""
+    @ObservedObject private var biometrics = BiometricUnlock.shared
 
     var body: some View {
         Form {
@@ -426,6 +427,15 @@ struct SecuritySettingsView: View {
             }
 
             if store.isPasswordLockEnabled {
+                if let name = biometrics.name {
+                    Section {
+                        Toggle("Unlock with \(name)", isOn: Binding(get: { biometrics.isEnabled }, set: { enabled in
+                            if enabled { Task { try? await biometrics.enable() } } else { biometrics.disable() }
+                        })).disabled(biometrics.isAuthenticating)
+                    } footer: {
+                        Text("Applies to this device only. Your password always works, and is required again if \(name) enrollment changes.")
+                    }
+                }
                 Section("Current Password") {
                     SecureField("Password", text: $currentPassword)
                         .textContentType(.password)
@@ -440,6 +450,7 @@ struct SecuritySettingsView: View {
                     Button(role: .destructive) {
                         store.disablePasswordLock(password: currentPassword)
                         if store.validationError == nil {
+                            biometrics.disable()
                             currentPassword = ""
                         }
                     } label: {

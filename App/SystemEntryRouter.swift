@@ -29,6 +29,9 @@ final class SystemEntryRouter: ObservableObject {
     private var receiptSources: [UUID: SharedReceiptInbox] = [:]
     private var editorIDs: Set<UUID> = []
     private var suggestionsRevision: UInt64 = 0
+    /// Damaged pending files are reported once per launch, not on every foreground.
+    private var reportedReceiptIDs: Set<UUID> = []
+    private var reportedSuggestionCount = 0
     private let receiptInbox: SharedReceiptInbox
     private let extensionReceiptInbox: SharedReceiptInbox?
     private let suggestionRepository: CaptureSuggestionRepository
@@ -99,9 +102,14 @@ final class SystemEntryRouter: ObservableObject {
         // every foreground entry; queued IDs preserve an already-open editor.
         for inbox in [receiptInbox, extensionReceiptInbox].compactMap({ $0 }) {
             do {
-                let entries = try await inbox.pendingEntries()
+                let (entries, unreadable) = try await inbox.recoverableEntries()
+                if !unreadable.subtracting(reportedReceiptIDs).isEmpty {
+                    reportedReceiptIDs.formUnion(unreadable)
+                    self.error = ValidationError(message: "A pending shared receipt could not be opened. Its files are preserved; share it again from the original app.")
+                }
                 let committed = await store.durablyStoredTransactionIDs(Set(entries.map(\.id)))
                 for entry in entries {
+                  do {
                     if committed.contains(entry.id) { try await inbox.discard(entry.id) }
                     else if entry.transaction != nil {
                         do { try await SharedTransactionImport.save(entry, inbox: inbox, store: store) }
@@ -112,6 +120,7 @@ final class SystemEntryRouter: ObservableObject {
                             try await openSharedReceipt(entry, from: inbox)
                         }
                     } else { try await openSharedReceipt(entry, from: inbox) }
+                  } catch { self.error = ValidationError(message: "Could not restore a pending receipt: \(error.localizedDescription)") }
                 }
             } catch { self.error = ValidationError(message: "Could not restore pending receipts: \(error.localizedDescription)") }
         }
@@ -199,6 +208,11 @@ final class SystemEntryRouter: ObservableObject {
         let revision = suggestionsRevision
         do {
             let loaded = try await suggestionRepository.all()
+            let unreadable = await suggestionRepository.unreadableCount
+            if unreadable > reportedSuggestionCount {
+                self.error = ValidationError(message: "\(unreadable == 1 ? "A saved suggestion" : "\(unreadable) saved suggestions") could not be read. Your other suggestions are unaffected.")
+            }
+            reportedSuggestionCount = unreadable
             // A crash after Save but before inbox removal cannot create a duplicate.
             let committed = await store.durablyStoredTransactionIDs(Set(loaded.map(\.id)))
             let completed = loaded.filter { committed.contains($0.id) }

@@ -15,6 +15,10 @@ struct SharedReceiptShareQA: View {
         }
         .padding().background(.regularMaterial)
         .task {
+            if CommandLine.arguments.contains("--demo-share-locked") {
+                store.setPasswordLock(password: "synthetic-password", confirmation: "synthetic-password")
+                store.refreshSystemIntegrations()
+            }
             await SystemEntryRouter.shared.waitForCatalogUpdates()
             if SharedReceiptStorage.demoAIBehavior != "disabled" {
                 try? ReceiptKeychainStore().save(SharedReceiptAnalysis.syntheticCredential(), endpoint: SharedReceiptAnalysis.syntheticEndpoint)

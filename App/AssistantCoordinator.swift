@@ -500,7 +500,7 @@ final class AssistantCoordinator: ObservableObject {
                     if let call = conversation.calls.first {
                         let definition = try tools.definition(call.name)
                         let replay = try store.assistantDatabase.assistantAction(scope: identity, id: call.operationID, digest: call.digest)
-                        if definition.needsApproval && replay == nil {
+                        if (definition.needsApproval || tools.needsApproval(call)) && replay == nil {
                             do {
                                 let preview = try tools.approvalPreview(call)
                                 if call.approvedDigest != preview.fingerprint {

@@ -49,6 +49,9 @@ actor CaptureSuggestionRepository {
     static let shared = CaptureSuggestionRepository(directory: SystemIntegrationStorage.directory
         .appending(path: "Suggestions", directoryHint: .isDirectory))
     let directory: URL
+    /// Files the last `all()` could not read. They stay on disk and never hide
+    /// the other captures.
+    private(set) var unreadableCount = 0
     init(directory: URL) { self.directory = directory }
 
     func add(_ suggestion: CaptureSuggestion) throws {
@@ -59,9 +62,10 @@ actor CaptureSuggestionRepository {
     }
 
     func all() throws -> [CaptureSuggestion] {
+        unreadableCount = 0
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
-        return try files.filter { $0.pathExtension == "json" }.map { url in
+        func read(_ url: URL) throws -> CaptureSuggestion {
             guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 100_000 else {
                 throw ValidationError(message: "A saved suggestion could not be read.")
             }
@@ -70,6 +74,9 @@ actor CaptureSuggestionRepository {
                 throw ValidationError(message: "A saved suggestion has an invalid identity.")
             }
             return value
+        }
+        return files.filter { $0.pathExtension == "json" }.compactMap { url in
+            do { return try read(url) } catch { unreadableCount += 1; return nil }
         }.sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date > $1.date }
     }
 

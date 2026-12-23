@@ -1,6 +1,17 @@
 import Foundation
 
 extension AssistantTools {
+    /// Edits the contract treats as ordinary but that discard a receipt or
+    /// rewrite many entries, which a single-entry correction cannot undo.
+    func needsApproval(_ call: AssistantToolCall) -> Bool {
+        switch call.name {
+        case "update_attachment": call.args["file_id"].string != nil
+        case "update_transaction": call.args["scope"].string == "future"
+            && (try? transaction(call.args["id"]))?.recurrenceRule != nil
+        default: false
+        }
+    }
+
     func approvalPreview(_ call: AssistantToolCall) throws -> (text: String, fingerprint: String) {
         let a = call.args
         let text: String
@@ -18,6 +29,24 @@ extension AssistantTools {
             let tx = try transaction(a["transaction"]); try checkRevision(tx, a)
             let asset = try attachment(tx, a["asset_id"])
             text = "Remove receipt “\(asset.originalFilename)” (\(asset.sizeBytes) bytes) from:\n\(transactionDescription(tx))\nOther receipts and transaction fields remain unchanged."
+        case "update_attachment":
+            let tx = try transaction(a["transaction"]); try checkRevision(tx, a)
+            let asset = try attachment(tx, a["asset_id"])
+            let file = try stagedFile(a.required("file_id"))
+            text = "Replace receipt “\(asset.originalFilename)” (\(asset.sizeBytes) bytes) with “\(a["filename"].string ?? file.lastPathComponent)” in:\n\(transactionDescription(tx))\nThe current receipt file will be deleted."
+        case "update_transaction":
+            let tx = try transaction(a["id"]); try checkRevision(tx, a)
+            if tx.recurrenceRule != nil { try checkSnapshot(a) }
+            let ignored: Set<String> = ["id", "scope", "if_revision", "snapshot_revision", "request_id"]
+            let changes = a.object.filter { !ignored.contains($0.key) }.sorted { $0.key < $1.key }.map { key, value in
+                if key == "postings" {
+                    return "Postings:\n" + value.array.map { p in
+                        "\((try? account(p["account"], ledger: tx.ledgerID))?.name ?? p["account"].string ?? "Account"): \(p["amount"].string ?? "") \(p["currency"].string ?? "")"
+                    }.joined(separator: "\n")
+                }
+                return "\(key.replacingOccurrences(of: "_", with: " ").capitalized): \(value == .null ? "None" : value.string ?? value.jsonString)"
+            }.joined(separator: "\n")
+            text = "Change this and future occurrences in this repeating series:\n\(transactionDescription(tx))\n\nNew values:\n\(changes)"
         case "delete_transaction":
             let tx = try transaction(a["id"]); try checkRevision(tx, a)
             if tx.recurrenceRule != nil { try checkSnapshot(a) }

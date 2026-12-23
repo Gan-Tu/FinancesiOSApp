@@ -16,7 +16,13 @@ final class AssistantMockGateway: AssistantGatewayProtocol {
         })])
     }
     func step(items: [AssistantJSON], settings: AssistantSettings, receive: @escaping @MainActor (AssistantStepEvent) throws -> Void) async throws {
-        let lastUser = items.lastIndex { $0["type"].string == "message" && $0["role"].string == "user" }
+        // The app appends the current time and saved instructions to every step
+        // as user messages. They are not what the user asked.
+        let lastUser = items.lastIndex { item in
+            guard item["type"].string == "message", item["role"].string == "user" else { return false }
+            let text = item["text"].string ?? ""
+            return !["Current iPhone local time:", "My saved receipt suggestion instructions"].contains(where: text.hasPrefix)
+        }
         let request = lastUser.map { items[$0]["text"].string ?? "" } ?? ""
         let results = lastUser.map { Array(items.dropFirst($0 + 1)).filter { $0["type"].string == "tool_result" } } ?? []
         let response: String

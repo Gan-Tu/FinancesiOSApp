@@ -75,6 +75,17 @@ final class AssistantTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("Real AI inference is disabled")) }
     }
 
+    func testMockAnswersTheUserInsteadOfThePerStepContext() async throws {
+        func message(_ text: String) -> AssistantJSON { .object(["type": .string("message"), "role": .string("user"), "text": .string(text)]) }
+        let context = [AssistantTimeContext.message(now: Date()), message("My saved receipt suggestion instructions (also apply to relevant finance chat requests):\nChecking")]
+        var events: [AssistantStepEvent] = []
+        try await AssistantMockGateway().step(items: [message("MOCK_TABLE_REPLY")] + context, settings: AssistantSettings()) { events.append($0) }
+        XCTAssertTrue(events.last?.text?.contains("| Coffee | $5.50 |") == true)
+        let result = AssistantJSON.object(["type": .string("tool_result"), "output": .string("42")])
+        try await AssistantMockGateway().step(items: [message("What is my Checking balance?"), result] + context, settings: AssistantSettings()) { events.append($0) }
+        XCTAssertEqual(events.last?.text, "Mock Checking balance response from the local tool:\n42")
+    }
+
     func testPhotoBatchStopsBeforeLoadingMoreOversizedImagesAndScansCheckPageCountFirst() async throws {
         var loaded = 0
         do {
@@ -707,13 +718,15 @@ final class AssistantTests: XCTestCase {
         let expenses = Account(ledgerID: ledger.id, name: "Expenses", kind: .expense)
         let food = Account(ledgerID: ledger.id, parentID: expenses.id, name: "Food", kind: .expense)
         let tx = LedgerTransaction(ledgerID: ledger.id, date: Date(timeIntervalSince1970: 1_700_000_000), payee: "Original", note: "Preserve me", number: "", cleared: false, postings: [Posting(accountID: cash.id, amount: -12.34), Posting(accountID: food.id, amount: 12.34)])
-        let data = JournalData(ledgers: [ledger], commodities: [currency], accounts: [assets, cash, expenses, food], transactions: [tx], selectedLedgerID: ledger.id)
+        return try makeTools(JournalData(ledgers: [ledger], commodities: [currency], accounts: [assets, cash, expenses, food], transactions: [tx], selectedLedgerID: ledger.id))
+    }
+    private func makeTools(_ data: JournalData) throws -> AssistantTools {
         let directory = FileManager.default.temporaryDirectory.appending(path: "AssistantTests-\(UUID())")
         directories.append(directory)
         let dependencies = CloudKitSyncDependencies(configuration: { nil }, makeClient: { _ in throw AssistantFailure("test", "No real CloudKit in tests.") }, automaticTriggersEnabled: false)
         let store = MobileLedgerStore(supportDirectory: directory, initialData: data, cloudKitSyncDependencies: dependencies)
         stores.append(store); try store.flushLocalChanges()
-        return AssistantTools(store: store, scope: "user-a", context: AssistantContext(journalID: ledger.id), contract: try AssistantContract.load())
+        return AssistantTools(store: store, scope: "user-a", context: AssistantContext(journalID: data.selectedLedgerID), contract: try AssistantContract.load())
     }
     private func call(_ name: String, _ args: AssistantJSON, id: String = UUID().uuidString) -> AssistantToolCall {
         AssistantToolCall(id: "call-" + UUID().uuidString, name: name, arguments: args.jsonString, operationID: id)
@@ -765,6 +778,83 @@ final class AssistantTests: XCTestCase {
         let filtered = try tools.filtered(.object(["currency": .string("USD")]))
         XCTAssertEqual(filtered.count, 1)
         XCTAssertEqual(try tools.transactionValue(filtered[0])["postings"].array.first?["currency_symbol"].string, "USD")
+    }
+    func testBalancesMonthsAndPagesMatchPerRowCalculations() throws {
+        let tools = try fixture(), store = tools.store
+        var data = store.data
+        let ledger = data.ledgers[0], cash = data.accounts.first { $0.name == "Cash" }!, food = data.accounts.first { $0.name == "Food" }!
+        let euro = Commodity(ledgerID: ledger.id, symbol: "EUR", name: "Euro")
+        let salary = Account(ledgerID: ledger.id, commodityID: euro.id, name: "Salary", kind: .income)
+        data.commodities.append(euro); data.accounts.append(salary)
+        for index in 0..<90 {
+            let amount = Decimal(index * 31 % 97) / 4
+            data.transactions.append(LedgerTransaction(ledgerID: ledger.id, date: Date(timeIntervalSince1970: 1_690_000_000 + Double(index) * 200_000), payee: "P\(index)", note: "", number: "", cleared: true,
+                postings: [Posting(accountID: index % 3 == 0 ? salary.id : cash.id, commodityID: index % 4 == 0 ? euro.id : nil, amount: -amount), Posting(accountID: index % 5 == 0 ? cash.id : food.id, commodityID: index % 4 == 0 ? euro.id : nil, amount: amount)]))
+        }
+        let other = try makeTools(data)
+        let rows = try other.filtered(.object([:]), defaultFuture: false)
+        for children in [true, false] {
+            let result = try other.balances(.object(["include_children": .bool(children)]))
+            for row in result["accounts"].array {
+                let id = UUID(uuidString: row["id"].string!)!
+                let ids = children ? other.descendants(id) : [id]
+                var expected: [String: Decimal] = [:]
+                for tx in rows { for p in tx.postings where ids.contains(p.accountID) { expected[other.postingCurrency(p, ledger: ledger.id)!.uuidString, default: 0] += p.amount } }
+                XCTAssertEqual(row["balances"].array.map { $0["currency_id"].string }, expected.keys.sorted())
+                XCTAssertEqual(row["balances"].array.map { Decimal(string: $0["amount"].string!) }, expected.keys.sorted().map { expected[$0] })
+            }
+        }
+        let summary = try other.summary(.object([:]))
+        for currency in summary["currencies"].array {
+            let months = currency["months"].array
+            XCTAssertEqual(months.map { $0["month"].string }, Set(rows.map { String(other.day($0.date).prefix(7)) }).sorted())
+            for (key, total) in [("income", currency["income"]), ("expenses", currency["expenses"])] {
+                XCTAssertEqual(months.reduce(Decimal.zero) { $0 + Decimal(string: $1[key].string!)! }, Decimal(string: total.string!))
+            }
+        }
+        let all = try rows.map(other.transactionValue)
+        let first = try other.page(rows, .object(["limit": .number(7)]), encode: other.transactionValue)
+        XCTAssertEqual(first, try other.page(all, .object(["limit": .number(7)])))
+        let next: AssistantJSON = .object(["limit": .number(7), "offset": .number(7), "snapshot_revision": first["snapshot_revision"]])
+        XCTAssertEqual(try other.page(rows, next, encode: other.transactionValue), try other.page(all, next))
+    }
+    func testReplacingAReceiptAndChangingAWholeSeriesNeedApproval() async throws {
+        let base = try fixture()
+        var data = base.store.data
+        data.transactions[0].recurrenceRule = RecurrenceRule(frequency: .monthly)
+        let asset = AttachmentAsset(originalFilename: "Original.pdf", storedPath: "Attachments/original.pdf", sizeBytes: 8)
+        data.transactions[0].attachment = AttachmentContainer(assets: [asset])
+        let tools = try makeTools(data), tx = try XCTUnwrap(tools.store.data.transactions.min { $0.date < $1.date })
+        let source = tools.directory.appending(path: "New.pdf")
+        try FileManager.default.createDirectory(at: tools.directory, withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: source)
+        let file = try tools.stage(source), revision = AssistantJSON.string(try AssistantJSON.modelDigest(tx))
+        let replace = call("update_attachment", .object(["transaction": .string(tx.id.uuidString), "asset_id": .string(asset.id.uuidString), "if_revision": revision, "file_id": file["file_id"]]))
+        XCTAssertTrue(tools.needsApproval(replace))
+        let preview = try tools.approvalPreview(replace)
+        XCTAssertTrue(preview.text.contains("Original.pdf")); XCTAssertTrue(preview.text.contains("New.pdf"))
+        XCTAssertFalse(tools.needsApproval(call("update_attachment", .object(["transaction": .string(tx.id.uuidString), "asset_id": .string(asset.id.uuidString), "filename": .string("Renamed.pdf")]))))
+        func edit(_ scope: String) -> AssistantToolCall {
+            call("update_transaction", .object(["id": .string(tx.id.uuidString), "if_revision": revision, "snapshot_revision": .string(tools.snapshot), "scope": .string(scope), "payee": .string("Renamed series")]))
+        }
+        XCTAssertTrue(tools.needsApproval(edit("future"))); XCTAssertFalse(tools.needsApproval(edit("occurrence")))
+        XCTAssertTrue(try tools.approvalPreview(edit("future")).text.contains("Renamed series"))
+        // The coordinator must stop for the review even though the shared
+        // contract does not mark this tool.
+        let subject = "cloudkit:iCloud.fixture:development:user-a"
+        _ = try tools.store.assistantDatabase.bindCloudKitAccount(contextKey: "iCloud.fixture|Development|Journal", accountID: "user-a")
+        let gateway = TestAssistantGateway(subject: subject)
+        gateway.firstCalls = [edit("future")]
+        let coordinator = AssistantCoordinator(store: tools.store, gateway: gateway, contract: tools.contract)
+        coordinator.consented = true; coordinator.setForeground(true); coordinator.present()
+        try await wait { coordinator.connected }
+        XCTAssertTrue(coordinator.send("Rename the series"))
+        try await wait { coordinator.approval != nil && !coordinator.isRunning }
+        XCTAssertEqual(tools.store.transaction(tx.id)?.payee, "Original")
+        coordinator.approve(true)
+        try await wait { !coordinator.isRunning && coordinator.approval == nil }
+        XCTAssertTrue(tools.store.data.transactions.allSatisfy { $0.payee == "Renamed series" })
+        coordinator.dismiss()
     }
     func testStructuralEditsPublishFreshNativeCachesAndResult() async throws {
         let tools = try fixture(), old = tools.store.data.accounts.first { $0.name == "Cash" }!

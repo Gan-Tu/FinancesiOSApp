@@ -157,6 +157,39 @@ final class SharedReceiptEntryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), Data("original".utf8))
     }
 
+    func testOneDamagedBatchDoesNotHideTheOthersAndKeepsItsFiles() async throws {
+        let root = try directory()
+        let location = root.appendingPathComponent("inbox")
+        let inbox = SharedReceiptInbox(directory: location)
+        let damaged = try await inbox.stage([try source("Bad.pdf", bytes: Data("bad".utf8), in: root)])
+        let good = try await inbox.stage([try source("Good.pdf", bytes: Data("good".utf8), in: root)])
+        let batch = location.appendingPathComponent(damaged.id.uuidString)
+        try Data("{".utf8).write(to: batch.appendingPathComponent("entry.json"))
+        let recovered = try await inbox.recoverableEntries()
+        XCTAssertEqual(recovered.entries, [good])
+        XCTAssertEqual(recovered.unreadable, [damaged.id])
+        XCTAssertGreaterThan(try FileManager.default.contentsOfDirectory(atPath: batch.path).count, 1, "A damaged batch keeps its receipt")
+        try await inbox.discard(good.id)
+        let left = try await inbox.recoverableEntries()
+        XCTAssertTrue(left.entries.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: location.path).filter { $0.contains("discarded") }, [])
+    }
+
+    func testReceiptsSharedWhileLockedWaitForReviewInTheApp() async throws {
+        let root = try directory()
+        let inbox = SharedReceiptInbox(directory: root.appendingPathComponent("inbox"))
+        let entry = try await inbox.stage([try source("Receipt.pdf", bytes: Data("locked".utf8), in: root)], awaitsHandoff: true)
+        var recovered = try await inbox.recoverableEntries()
+        XCTAssertTrue(recovered.entries.isEmpty, "An unsaved share must stay private to the extension")
+        try await inbox.saveForReview(entry)
+        try await inbox.saveForReview(entry)
+        recovered = try await inbox.recoverableEntries()
+        XCTAssertEqual(recovered.entries.map(\.id), [entry.id])
+        XCTAssertNil(recovered.entries[0].transaction)
+        let files = try await inbox.fileURLs(for: recovered.entries[0])
+        XCTAssertEqual(try Data(contentsOf: files[0]), Data("locked".utf8))
+    }
+
     func testOpenInHandoffResolvesOriginalBatchWithoutCopyingOrPublishingAnother() async throws {
         let root = try directory()
         let source = try source("Screenshot.png", bytes: Data([137, 80, 78, 71]), in: root)

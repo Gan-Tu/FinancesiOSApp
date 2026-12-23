@@ -106,6 +106,39 @@ actor SharedReceiptInbox {
         }
     }
 
+    /// Every batch that can still be opened. One damaged batch keeps its files
+    /// and is counted, instead of hiding the receipts shared after it.
+    func recoverableEntries() throws -> (entries: [SharedReceiptEntry], unreadable: Set<UUID>) {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return ([], []) }
+        try validateDirectory(directory)
+        var entries: [SharedReceiptEntry] = [], unreadable = Set<UUID>()
+        for child in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            guard let id = UUID(uuidString: child.lastPathComponent) else { continue }
+            do {
+                let entry = try readEntry(id)
+                guard entry.awaitsHandoff != true else { continue }
+                _ = try fileURLs(for: entry)
+                entries.append(entry)
+            } catch { unreadable.insert(id) }
+        }
+        return (entries.sorted {
+            $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt < $1.createdAt
+        }, unreadable)
+    }
+
+    /// A password-protected app shares no journals with the extension. Keep the
+    /// receipts so the app can open them as a new transaction once unlocked.
+    func saveForReview(_ entry: SharedReceiptEntry) throws {
+        var saved = try readEntry(entry.id)
+        if saved.awaitsHandoff == nil, saved.transaction == nil { return } // Safe retry.
+        guard saved == entry, saved.transaction == nil else { throw invalidEntry }
+        _ = try fileURLs(for: saved)
+        saved.awaitsHandoff = nil
+        let manifest = directory.appendingPathComponent(entry.id.uuidString).appendingPathComponent("entry.json")
+        try JSONEncoder().encode(saved).write(to: manifest, options: .atomic)
+        try synchronize(manifest)
+    }
+
     func fileURLs(for entry: SharedReceiptEntry) throws -> [URL] {
         let saved = try readEntry(entry.id)
         guard saved == entry else { throw invalidEntry }
@@ -142,7 +175,11 @@ actor SharedReceiptInbox {
         guard FileManager.default.fileExists(atPath: batch.path) else { return }
         try validateDirectory(directory)
         try validateDirectory(batch)
-        try FileManager.default.removeItem(at: batch)
+        // Retire the whole batch at once. An interrupted removal must not leave
+        // a half-deleted batch that later looks like a damaged one.
+        let retired = directory.appendingPathComponent(".preparing-discarded-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.moveItem(at: batch, to: retired)
+        try? FileManager.default.removeItem(at: retired)
     }
 
     private func stageSources(_ sources: [Source], progress: Progress, awaitsHandoff: Bool = false) throws -> SharedReceiptEntry {
