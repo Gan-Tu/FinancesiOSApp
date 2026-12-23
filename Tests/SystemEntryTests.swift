@@ -1,9 +1,8 @@
 import XCTest
-import AppIntents
 @testable import FinancesClone
 
 @MainActor
-final class CaptureSuggestionTests: XCTestCase {
+final class SystemEntryTests: XCTestCase {
     private var stores: [MobileLedgerStore] = []
     private var storeDirectories: [URL] = []
     override func tearDown() async throws {
@@ -14,64 +13,26 @@ final class CaptureSuggestionTests: XCTestCase {
         storeDirectories.removeAll()
         try await super.tearDown()
     }
-    private func suggestion(amount: Decimal = Decimal(string: "12.34")!, currency: String = "USD") -> CaptureSuggestion {
-        .init(source: .applePay, date: Date(timeIntervalSince1970: 1_788_858_000), amount: amount,
-            currencyCode: currency, merchant: "Test Merchant", card: "Test Card", note: "", journalID: nil)
+    private func prefill(amount: Decimal? = Decimal(string: "12.34")!, currency: String = "USD") -> TransactionPrefill {
+        .init(date: Date(timeIntervalSince1970: 1_788_858_000), amount: amount, currencyCode: currency, payee: "Test Merchant")
     }
 
-    func testInboxPersistsDecimalCurrencyAndIndependentCapturesAcrossReopen() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let repository = CaptureSuggestionRepository(directory: directory)
-        let first = suggestion()
-        var second = first; second.id = UUID(); second.currencyCode = "EUR"
-        try await repository.add(first)
-        try await repository.add(first)
-        try await repository.add(second)
-        let reopened = CaptureSuggestionRepository(directory: directory)
-        let saved = try await reopened.all()
-        XCTAssertEqual(saved.count, 2)
-        XCTAssertEqual(Set(saved.map(\.currencyCode)), ["USD", "EUR"])
-        XCTAssertEqual(saved.first?.amount, Decimal(string: "12.34"))
-        try await reopened.remove(first.id)
-        let remaining = try await repository.all()
-        XCTAssertEqual(remaining.map(\.id), [second.id])
-    }
-
-    func testInvalidCapturedMoneyIsRejectedBeforeWriting() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let repository = CaptureSuggestionRepository(directory: directory)
-        for value in [suggestion(amount: -1), suggestion(amount: 0), suggestion(currency: ""), suggestion(currency: "$"), suggestion(amount: .nan)] {
-            do { try await repository.add(value); XCTFail("Invalid amount/currency accepted") }
-            catch { XCTAssertTrue(error is ValidationError) }
+    func testInvalidShortcutMoneyIsRejectedAndValidTextIsNormalized() throws {
+        for value in [prefill(amount: -1), prefill(amount: 0), prefill(currency: ""), prefill(currency: "$"), prefill(amount: .nan)] {
+            XCTAssertThrowsError(try value.validated()) { XCTAssertTrue($0 is ValidationError) }
         }
-        let saved = try await repository.all()
-        XCTAssertTrue(saved.isEmpty)
-    }
-
-    func testWalletActionNotesSurviveInboxReopenAndRemainOptional() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        var intent = CaptureWalletTransactionIntent()
-        intent.amount = IntentCurrencyAmount(amount: Decimal(string: "12.34")!, currencyCode: "USD")
-        intent.merchant = "Test Merchant"
-        intent.card = "Test Card"
-        intent.date = Date(timeIntervalSince1970: 1_788_858_000)
-        XCTAssertEqual(intent.makeSuggestion().note, "", "Existing automations without Notes must still work")
-
-        let notes = "Lunch with Alex\n收据 #123"
-        intent.notes = notes
-        let capture = intent.makeSuggestion()
-        try await CaptureSuggestionRepository(directory: directory).add(capture)
-        let saved = try await CaptureSuggestionRepository(directory: directory).all()
-        XCTAssertEqual(saved, [capture], "Capture fields, including multiline Notes, must survive reopening the inbox")
-        XCTAssertEqual(saved.first?.note, notes)
-        XCTAssertEqual(saved.first?.card, "Test Card")
+        var value = prefill(currency: " eur ")
+        value.payee = " Test Merchant\n"; value.note = "Lunch with Alex\n收据 #123"
+        let valid = try value.validated()
+        XCTAssertEqual(valid.currencyCode, "EUR")
+        XCTAssertEqual(valid.payee, "Test Merchant")
+        XCTAssertEqual(valid.note, value.note)
+        XCTAssertEqual(valid.amount, Decimal(string: "12.34"))
+        XCTAssertNoThrow(try prefill(amount: nil, currency: "").validated(), "Every Shortcut field is optional")
     }
 
     @MainActor
-    func testIncomingDraftPreservesAmountDateAndRequiresUnknownCardSelection() async throws {
+    func testIncomingDraftPreservesShortcutValuesWithoutPosting() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeDirectories.append(directory)
         let dependencies = CloudKitSyncDependencies(configuration: { nil }, makeClient: { _ in
@@ -79,20 +40,19 @@ final class CaptureSuggestionTests: XCTestCase {
         }, automaticTriggersEnabled: false)
         let store = MobileLedgerStore(supportDirectory: directory, initialData: DemoData.fixture(), cloudKitSyncDependencies: dependencies)
         stores.append(store)
-        var capture = suggestion()
-        capture.note = "Lunch with Alex\n收据 #123"
+        var values = prefill()
+        values.note = "Lunch with Alex\n收据 #123"
         let original = store.data
-        let request = IncomingTransactionRequest(suggestion: capture)
+        let request = IncomingTransactionRequest(prefill: values)
         let draft = IncomingTransactionDraftFactory.make(request: request, store: store)
-        XCTAssertEqual(draft.saveOperationID, capture.id)
-        XCTAssertEqual(draft.payee, capture.merchant)
-        XCTAssertEqual(draft.note, capture.note)
-        XCTAssertEqual(draft.date, capture.date)
+        XCTAssertEqual(draft.saveOperationID, request.id)
+        XCTAssertEqual(draft.payee, values.payee)
+        XCTAssertEqual(draft.note, values.note)
+        XCTAssertEqual(draft.date, values.date)
         XCTAssertFalse(draft.cleared)
-        XCTAssertEqual(decimalFromInput(draft.postings[0].amount), -capture.amount!)
-        XCTAssertEqual(decimalFromInput(draft.postings[1].amount), capture.amount)
-        XCTAssertNil(draft.postings[0].accountID, "An unknown Wallet card must not silently charge a different account")
-        XCTAssertEqual(store.data.transactions, original.transactions, "Opening a capture must not post a transaction")
+        XCTAssertEqual(decimalFromInput(draft.postings[0].amount), -values.amount!)
+        XCTAssertEqual(decimalFromInput(draft.postings[1].amount), values.amount)
+        XCTAssertEqual(store.data.transactions, original.transactions, "Opening a draft must not post a transaction")
         let hidden = JournalVisibility(rawValue: store.data.ledgers.map { $0.id.uuidString }.joined(separator: ","))
         let hiddenDraft = IncomingTransactionDraftFactory.make(request: request, store: store, visibility: hidden)
         XCTAssertNil(hiddenDraft.ledgerID)
@@ -100,7 +60,7 @@ final class CaptureSuggestionTests: XCTestCase {
         try await store.flushLocalChangesAsync()
     }
 
-    func testCaptureReusesTheLastCategoryForItsMerchantAndMatchesSavedCards() async throws {
+    func testShortcutDraftReusesTheLastAccountsForItsPayee() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeDirectories.append(directory)
         let dependencies = CloudKitSyncDependencies(configuration: { nil }, makeClient: { _ in
@@ -118,41 +78,14 @@ final class CaptureSuggestionTests: XCTestCase {
         }
         let store = MobileLedgerStore(supportDirectory: directory, initialData: data, cloudKitSyncDependencies: dependencies)
         stores.append(store)
-        func draft(_ capture: CaptureSuggestion, cards: [UUID: PaymentAccountMetadata] = [:]) -> TransactionDraft {
-            IncomingTransactionDraftFactory.make(request: .init(suggestion: capture), store: store, cards: cards)
+        func draft(_ values: TransactionPrefill) -> TransactionDraft {
+            IncomingTransactionDraftFactory.make(request: .init(prefill: values), store: store)
         }
-        var capture = suggestion()
-        XCTAssertEqual(draft(capture).postings[1].accountID, category.id)
-        XCTAssertNil(draft(capture).postings[0].accountID, "An unknown card is never replaced by a guess")
-        let identities = [card.id: PaymentAccountMetadata(id: card.id, ledgerID: journalID, identities: [PaymentIdentity(label: "Blue Card", last4: "4242")])]
-        for name in ["blue card", "Visa •••• 4242"] {
-            capture.card = name
-            XCTAssertEqual(draft(capture, cards: identities).postings[0].accountID, card.id, name)
-        }
-        let other = try XCTUnwrap(assets.first { $0.id != card.id })
-        var ambiguous = identities
-        ambiguous[other.id] = PaymentAccountMetadata(id: other.id, ledgerID: journalID, identities: [PaymentIdentity(label: "Old Card", last4: "4242")])
-        XCTAssertNil(draft(capture, cards: ambiguous).postings[0].accountID, "Two cards with the same digits need a choice")
-        capture.card = ""
-        XCTAssertEqual(draft(capture).postings[0].accountID, card.id)
-        capture.merchant = "Never seen before"
-        XCTAssertNil(draft(capture).postings[1].accountID, "A new merchant needs a category before it can be saved")
+        var values = prefill()
+        XCTAssertEqual(draft(values).postings.map(\.accountID), [card.id, category.id])
+        values.payee = "Never seen before"
+        XCTAssertNil(draft(values).postings[1].accountID, "A new payee needs a category before it can be saved")
         try await store.flushLocalChangesAsync()
-    }
-
-    func testOneUnreadableSuggestionDoesNotHideTheOthers() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        storeDirectories.append(directory)
-        let repository = CaptureSuggestionRepository(directory: directory)
-        let capture = suggestion()
-        try await repository.add(capture)
-        let damaged = directory.appendingPathComponent("\(UUID().uuidString).json")
-        try Data("{".utf8).write(to: damaged)
-        let loaded = try await repository.all()
-        let unreadable = await repository.unreadableCount
-        XCTAssertEqual(loaded.map(\.id), [capture.id])
-        XCTAssertEqual(unreadable, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path))
     }
 
     func testSharedReceiptsDefaultToClearedAndCurrentLocalTimestampOnEachForeground() async throws {
@@ -210,17 +143,19 @@ final class CaptureSuggestionTests: XCTestCase {
         let router = SystemEntryRouter()
         let templateID = UUID()
         router.openTemplate(templateID)
-        router.openNewTransaction(suggestion())
-        router.openSuggestions()
+        router.openNewTransaction(prefill())
+        router.openNewTransaction()
         XCTAssertEqual(router.requests.count, 3)
         guard case .template(let id) = router.takeNext()?.destination else { return XCTFail("First entry was replaced") }
         XCTAssertEqual(id, templateID)
-        guard case .incoming = router.takeNext()?.destination else { return XCTFail("Draft was lost") }
-        guard case .suggestions = router.takeNext()?.destination else { return XCTFail("Suggestions route was lost") }
+        guard case .incoming(let filled) = router.takeNext()?.destination else { return XCTFail("Draft was lost") }
+        XCTAssertEqual(filled.prefill, prefill())
+        guard case .incoming(let empty) = router.takeNext()?.destination else { return XCTFail("Second draft was lost") }
+        XCTAssertNil(empty.prefill)
         XCTAssertNil(router.takeNext())
     }
 
-    func testReceiptDraftDefaultsToFundingCurrencyWhileWalletKeepsExplicitCurrency() async throws {
+    func testReceiptDraftDefaultsToFundingCurrencyWhileShortcutKeepsExplicitCurrency() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeDirectories.append(directory)
         var data = DemoData.fixture()
@@ -236,9 +171,9 @@ final class CaptureSuggestionTests: XCTestCase {
         stores.append(store)
         let receipt = IncomingTransactionDraftFactory.make(request: .init(), store: store)
         XCTAssertEqual(receipt.postings.map(\.commodityID), [euros.id, euros.id])
-        let wallet = IncomingTransactionDraftFactory.make(request: .init(suggestion: suggestion()), store: store)
+        let shortcut = IncomingTransactionDraftFactory.make(request: .init(prefill: prefill()), store: store)
         let dollars = try XCTUnwrap(data.commodities.first { $0.ledgerID == ledgerID && $0.symbol == "USD" })
-        XCTAssertEqual(wallet.postings.map(\.commodityID), [dollars.id, dollars.id])
+        XCTAssertEqual(shortcut.postings.map(\.commodityID), [dollars.id, dollars.id])
     }
 
     @MainActor
@@ -246,7 +181,7 @@ final class CaptureSuggestionTests: XCTestCase {
         let router = SystemEntryRouter()
         let editorID = UUID()
         router.beginEditor(editorID)
-        router.openNewTransaction(suggestion())
+        router.openNewTransaction(prefill())
         XCTAssertNil(router.takeNext())
         XCTAssertEqual(router.requests.count, 1)
         router.endEditor(editorID)
@@ -273,42 +208,6 @@ final class CaptureSuggestionTests: XCTestCase {
         try await router.openSharedReceipt(entry)
         XCTAssertTrue(router.requests.isEmpty)
         try await inbox.discard(entry.id)
-    }
-
-    @MainActor
-    func testFailedPostingKeepsDurableSuggestionUntilSuccessfulRetry() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        storeDirectories.append(directory)
-        let repository = CaptureSuggestionRepository(directory: directory.appendingPathComponent("suggestions"))
-        let capture = suggestion()
-        try await repository.add(capture)
-        let dependencies = CloudKitSyncDependencies(configuration: { nil }, makeClient: { _ in
-            throw ValidationError(message: "Synthetic captures never connect to CloudKit.")
-        }, automaticTriggersEnabled: false)
-        let store = MobileLedgerStore(supportDirectory: directory.appendingPathComponent("ledger"), initialData: DemoData.fixture(), cloudKitSyncDependencies: dependencies)
-        stores.append(store)
-        let router = SystemEntryRouter(suggestionRepository: repository)
-        var draft = store.draft(for: store.data.transactions[0])
-        draft.id = nil; draft.saveOperationID = capture.id; draft.repeatFrequency = .never; draft.recurrenceRuleID = nil
-        draft.incomingEditorSessionID = UUID()
-        draft.postings = draft.postings.map { PostingDraft(accountID: $0.accountID, amount: $0.amount, commodityID: $0.commodityID) }
-        draft.attachments = []; draft.attachmentContainer = nil
-        try SQLiteWriteAudit.execute("CREATE TRIGGER reject_capture BEFORE INSERT ON transactions BEGIN SELECT RAISE(ABORT, 'Synthetic capture write failure'); END", at: store.cloudKitSQLiteStore.databaseURL)
-        let saved = await store.saveTransactionAndFlushAsync(draft)
-        XCTAssertFalse(saved)
-        XCTAssertNotNil(store.transaction(capture.id), "The failure fixture must contain an optimistic unpublished row")
-        await router.reloadSuggestions(store: store)
-        let pending = try await repository.all()
-        XCTAssertEqual(pending.map(\.id), [capture.id])
-        XCTAssertEqual(router.suggestions.map(\.id), [capture.id])
-        try SQLiteWriteAudit.execute("DROP TRIGGER reject_capture", at: store.cloudKitSQLiteStore.databaseURL)
-        let retry = await store.saveTransactionAndFlushAsync(draft)
-        XCTAssertTrue(retry, store.validationError?.message ?? "Retry should commit the capture")
-        await router.reloadSuggestions(store: store)
-        let completed = try await repository.all()
-        XCTAssertTrue(completed.isEmpty)
-        XCTAssertTrue(router.suggestions.isEmpty)
-        await MobileLedgerStore.drainPersistenceQueueForTesting()
     }
 
     func testCatalogRoundTripContainsOnlyProvidedVisibleEntities() async throws {

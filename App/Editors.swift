@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import VisionKit
 
 enum TransactionEditorField: Hashable {
     case amount(UUID), notes, payee, number
@@ -51,24 +52,69 @@ extension UIResponder {
     }
 }
 
-/// Keep account selection in the original transaction sheet, without briefly
-/// presenting the detailed editor or its amount keyboard underneath the picker.
+/// Keep every step in the original transaction sheet, without briefly presenting
+/// the detailed editor or its amount keyboard underneath. A Scan Invoice template
+/// opens the camera first, then asks for accounts, then shows the editor.
 struct TemplateTransactionEntryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
-    let scanInvoice: Bool
     @State private var draft: TransactionDraft
     @State private var accountPostingIDs: [UUID]
+    @State private var isScanning: Bool
+    /// The editor imports these pages when it appears, so cancelling before
+    /// then leaves no attachment behind.
+    @State private var scannedPages: [Data] = []
+    @State private var scanError: String?
 
     init(title: String, initialDraft: TransactionDraft, accountPostingIDs: [UUID], scanInvoice: Bool) {
         self.title = title
-        self.scanInvoice = scanInvoice
         _draft = State(initialValue: initialDraft)
         _accountPostingIDs = State(initialValue: accountPostingIDs)
+        let canScan = VNDocumentCameraViewController.isSupported
+        _isScanning = State(initialValue: scanInvoice && canScan)
+        _scanError = State(initialValue: scanInvoice && !canScan
+            ? "Receipt scanning is unavailable on this device. Choose a file or photo instead." : nil)
     }
 
     var body: some View {
+        Group {
+            if isScanning {
+                ReceiptScanner(completion: finishScan)
+                    .ignoresSafeArea()
+                    // Swiping down would discard every page scanned so far.
+                    .interactiveDismissDisabled()
+            } else {
+                entry
+            }
+        }
+        .alert("Couldn’t Add Receipt", isPresented: Binding(get: { scanError != nil }, set: { if !$0 { scanError = nil } })) {
+            Button("OK") { scanError = nil }
+        } message: { Text(scanError ?? "") }
+    }
+
+    /// Cancelling or failing to scan continues without a receipt. The template
+    /// is still usable, and the editor can add an attachment later.
+    private func finishScan(_ scan: Result<[Data], Error>) {
+        var result = scan
+        #if DEBUG
+        // The Simulator has no camera. UI tests close the scanner and continue
+        // as if it had returned two pages.
+        if CommandLine.arguments.contains("--demo"), CommandLine.arguments.contains("--demo-scanned-pages") {
+            let page = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 80)).jpegData(withCompressionQuality: 0.8) { context in
+                UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 60, height: 80))
+            }
+            result = .success([page, page])
+        }
+        #endif
+        switch result {
+        case .success(let pages): scannedPages = pages
+        case .failure(let error): scanError = error.localizedDescription
+        }
+        withAnimation(FinanceMotion.disclosure(reduceMotion: reduceMotion)) { isScanning = false }
+    }
+
+    private var entry: some View {
         NavigationStack {
             if let postingID = accountPostingIDs.first,
                let index = draft.postings.firstIndex(where: { $0.id == postingID }) {
@@ -87,7 +133,7 @@ struct TemplateTransactionEntryView: View {
                     }
                     .transition(.opacity)
             } else {
-                TransactionEditorView(title: title, initialDraft: draft, scanInvoice: scanInvoice)
+                TransactionEditorView(title: title, initialDraft: draft, scannedPages: scannedPages)
                     .transition(.opacity)
             }
         }
@@ -101,11 +147,10 @@ struct TransactionEditorView: View {
     @Environment(\.dismiss) private var dismiss
     var title: String
     private let initialDraft: TransactionDraft
-    private let scanInvoice: Bool
+    private let scannedPages: [Data]
     private let allowsJournalSelection: Bool
     private let captureCurrencyCode: String
     private let initialReceiptURLs: [URL]
-    private let onSaved: (() -> Void)?
     @State private var draft: TransactionDraft
     @State private var incomingCurrency: IncomingCaptureCurrency
     @FocusState private var focusedField: TransactionEditorField?
@@ -117,16 +162,15 @@ struct TransactionEditorView: View {
     @State private var isActive = false
     @State private var importedInitialReceipts = false
 
-    init(title: String, initialDraft: TransactionDraft, scanInvoice: Bool = false,
+    init(title: String, initialDraft: TransactionDraft, scannedPages: [Data] = [],
          allowsJournalSelection: Bool = false, captureCurrencyCode: String = "",
-         initialReceiptURLs: [URL] = [], onSaved: (() -> Void)? = nil) {
+         initialReceiptURLs: [URL] = []) {
         self.title = title
         self.initialDraft = initialDraft
-        self.scanInvoice = scanInvoice
+        self.scannedPages = scannedPages
         self.allowsJournalSelection = allowsJournalSelection
         self.captureCurrencyCode = captureCurrencyCode
         self.initialReceiptURLs = initialReceiptURLs
-        self.onSaved = onSaved
         _draft = State(initialValue: initialDraft.preparedForAmountEntry)
         _incomingCurrency = State(initialValue: IncomingCaptureCurrency(code: captureCurrencyCode, draft: initialDraft))
     }
@@ -269,7 +313,7 @@ struct TransactionEditorView: View {
                     }
                 }
                 FinanceFormRow(last: draft.attachments.isEmpty) {
-                    ReceiptPicker(assets: $draft.attachments, textOnly: true, startWithScan: scanInvoice)
+                    ReceiptPicker(assets: $draft.attachments, textOnly: true, scannedPages: scannedPages)
                 }
                 if let ledgerID = draft.ledgerID ?? store.selectedLedgerID {
                     ReceiptAnalysisPanel(draft: $draft, initialDraft: initialDraft.preparedForAmountEntry, ledgerID: ledgerID,
@@ -327,7 +371,7 @@ struct TransactionEditorView: View {
                     }
                 }
             }
-            guard initialDraft.id == nil, !scanInvoice, !hasAppliedInitialFocus else { return }
+            guard initialDraft.id == nil, scannedPages.isEmpty, !hasAppliedInitialFocus else { return }
             hasAppliedInitialFocus = true
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard focusedField == nil, accountPostingID == nil, !showingDatePicker else { return }
@@ -444,7 +488,6 @@ struct TransactionEditorView: View {
             defer { isSaving = false }
             if await store.saveTransactionAndFlushAsync(snapshot, scope: scope, supersedesPendingAttachments: true) {
                 receiptImports.didCommit()
-                onSaved?()
                 if isActive { dismiss() }
             }
         }

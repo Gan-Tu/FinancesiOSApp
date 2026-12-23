@@ -14,9 +14,9 @@ Open **FinancesiOS.xcodeproj** and select **FinancesiOS**. Choose a simulator an
 - Screenshot sharing opens a transaction editor directly in the share sheet, with compact account/amount/currency rows, receipt AI autofill, and repeat controls matching the app. Save keeps the edited transaction and receipt together; the app imports it once and syncs when next opened. Cancel discards the unsaved share. Open Finances once after updating to refresh the share editor's journal/account choices and receipt AI settings.
 - Local SQLite persistence, ZIP backup/restore with receipt files, native sharing, display preferences and password lock with optional Face ID or Touch ID.
 - Shared CloudKit private database, receipt assets, offline changes, explicit conflicts, account-change handling and automatic foreground/push sync.
-- Configurable Home Screen template actions, Siri/App Shortcuts, receipt Open In, and a local Apple Pay Suggestions inbox with editable drafts.
+- Configurable Home Screen template actions, Siri/App Shortcuts, and receipt Open In with editable drafts.
 
-See [Quick entry](docs/QUICK_ENTRY.md) for setup, Wallet automation, and receipt sharing.
+See [Quick entry](docs/QUICK_ENTRY.md) for setup and receipt sharing.
 
 The app uses the Mac project’s `iCloud.dev.gan.FinanceApp` container and `FinancesJournal_v1` zone. Use the same Apple Account and CloudKit environment on each device. Simulator builds are intentionally offline; a successful simulator test is not evidence of physical device synchronization.
 

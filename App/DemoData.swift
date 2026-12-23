@@ -151,10 +151,9 @@ enum DemoData {
         return data
     }
 
-    static func systemEntrySuggestion() -> CaptureSuggestion {
-        CaptureSuggestion(id: UUID(uuidString: "00000000-0000-0000-0000-000000002328")!, source: .applePay,
-            date: Date().addingTimeInterval(-30), amount: Decimal(string: "42.50"), currencyCode: "USD",
-            merchant: "SYNTHETIC Wallet Store", card: "SYNTHETIC Bank", note: "SYNTHETIC Wallet capture",
+    static func systemEntryPrefill() -> TransactionPrefill {
+        TransactionPrefill(date: Date().addingTimeInterval(-30), amount: Decimal(string: "42.50"), currencyCode: "USD",
+            payee: "SYNTHETIC Shortcut Store", note: "SYNTHETIC Shortcut draft",
             journalID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
     }
 

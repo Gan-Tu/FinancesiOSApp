@@ -2319,7 +2319,7 @@ final class MobileLedgerStore: ObservableObject {
                 return false
             }
             guard activeIncomingCaptureSaves.insert(operationID).inserted else {
-                validationError = ValidationError(message: "This capture is being saved in another window. Finish that save first.")
+                validationError = ValidationError(message: "This draft is being saved in another window. Finish that save first.")
                 return false
             }
         }
@@ -2335,11 +2335,11 @@ final class MobileLedgerStore: ObservableObject {
                 }
                 guard !alreadyRecorded,
                       transaction(operationID) == nil || pendingNewTransactionOperations.contains(operationID) else {
-                    validationError = ValidationError(message: "This capture was already saved. Open the saved transaction to make further changes.")
+                    validationError = ValidationError(message: "This draft was already saved. Open the saved transaction to make further changes.")
                     return false
                 }
             } catch {
-                validationError = ValidationError(message: "Could not verify whether this capture was saved: \(error.localizedDescription)")
+                validationError = ValidationError(message: "Could not verify whether this draft was saved: \(error.localizedDescription)")
                 return false
             }
         }

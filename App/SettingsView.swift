@@ -698,25 +698,6 @@ struct HelpSettingsView: View {
                 )
             }
 
-            Section("Suggestions") {
-                helpRow(
-                    "Capture Apple Pay purchases",
-                    "Create a personal Transaction automation in Shortcuts with Add Apple Pay to Suggestions. Connect the amount and currency, merchant, and optional Notes. Card Name is your account's name in Finances, such as AMEX Platinum. Check all fields before saving a captured purchase.",
-                    "creditcard"
-                )
-                NavigationLink("Apple Pay Setup Instructions") { ApplePayCaptureSetupView() }
-                helpRow(
-                    "Review before recording",
-                    "Open Suggestions from Journals when drafts are waiting, or from Settings at any time. Tap a suggestion, check its journal, accounts and currency, then Save. Cancel keeps it for later; swipe left and tap Dismiss to remove it.",
-                    "tray"
-                )
-                helpRow(
-                    "Pending drafts stay on this device",
-                    "Suggestions do not affect balances until you save them as transactions. Pending suggestions are not included in iCloud sync or journal backups.",
-                    "iphone"
-                )
-            }
-
             Section("Accounts") {
                 helpRow(
                     "Groups",

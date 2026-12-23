@@ -53,4 +53,4 @@ Details use an inline, wrapping gray ancestry prefix with a regular black accoun
 
 Final synthetic captures are in `ui-audit/final/`; the broader iPhone, large-text and iPad audit captures are in the adjacent folders.
 
-Template account rows now appear first, followed by name, payee, note and options. Scan Invoice is connected to the receipt scanner when the template is used.
+Template account rows now appear first, followed by name, payee, note and options. Scan Invoice opens the receipt scanner as soon as the template is used, before account selection.

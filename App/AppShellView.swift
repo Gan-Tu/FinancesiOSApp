@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum EditorRoute: Identifiable {
-    case transaction(TransactionDraft, String, scanInvoice: Bool = false)
+    case transaction(TransactionDraft, String)
     case newFromTemplate(TransactionTemplate, String, accountID: UUID? = nil)
     case incoming(IncomingTransactionRequest)
     case account(MobileAccountDraft)
@@ -13,8 +13,8 @@ enum EditorRoute: Identifiable {
 
     var id: String {
         switch self {
-        case .transaction(let draft, let title, let scanInvoice):
-            "transaction-\(draft.id?.uuidString ?? "new")-\(title)-\(scanInvoice)"
+        case .transaction(let draft, let title):
+            "transaction-\(draft.id?.uuidString ?? "new")-\(title)"
         case .newFromTemplate(let template, let title, let accountID):
             "template-transaction-\(template.id)-\(title)-\(accountID?.uuidString ?? "")"
         case .incoming(let request): "incoming-\(request.id)"
@@ -80,8 +80,6 @@ struct AppShellView: View {
                         CurrencyTransactionsScreen(currencyID: currencyID, route: $route, openTransaction: { navigationPath.append(.transaction($0)) })
                     case .settings:
                         SettingsView(route: $route)
-                    case .suggestions:
-                        CaptureSuggestionsView()
                     }
                     }
                     // Keep both ends of a push/pop opaque while a register
@@ -150,10 +148,7 @@ struct AppShellView: View {
                     Task { try? await ReceiptAnalysisClient.shared.renewSession(endpoint: ReceiptAISettings.load().endpoint) }
                 }
                 handleSystemEntry()
-                Task {
-                    await systemEntries.restoreSharedReceipts(store: store)
-                    await systemEntries.reloadSuggestions(store: store)
-                }
+                Task { await systemEntries.restoreSharedReceipts(store: store) }
             }
         }
         .onChange(of: systemEntries.requests.map(\.id)) { handleSystemEntry() }
@@ -182,9 +177,6 @@ struct AppShellView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .financesSuggestionsChanged)) { _ in
-            Task { await systemEntries.reloadSuggestions(store: store) }
-        }
         .onDisappear { store.setSceneActive(false, sceneID: sceneID) }
         .alert(item: shellValidationError) { error in
             Alert(title: Text("Finances"), message: Text(error.message), dismissButton: .default(Text("OK")))
@@ -211,7 +203,6 @@ struct AppShellView: View {
         case .incoming(let incoming):
             activeSharedReceiptID = incoming.sharedReceiptID
             route = .incoming(incoming)
-        case .suggestions: navigationPath.append(.suggestions)
         }
     }
 
@@ -266,7 +257,7 @@ struct AppShellView: View {
         case .assistantRegister(_, _, let query, _): query.isEmpty ? "Transactions" : query
         case .account(let id): store.account(id)?.name ?? "Account"
         case .currency(let id): store.commodity(id)?.name ?? "Currency"
-        case .transaction, .templates, .settings, .suggestions: nil
+        case .transaction, .templates, .settings: nil
         }
     }
 
@@ -283,7 +274,7 @@ struct AppShellView: View {
     private var showsGlobalBottomBar: Bool {
         guard let lastRoute = navigationPath.last else { return true }
         switch lastRoute {
-        case .transaction, .settings, .templates, .suggestions:
+        case .transaction, .settings, .templates:
             return false
         case .journals, .journal, .transactions, .searchTransactions, .assistantRegister, .account, .currency:
             return true
@@ -321,7 +312,7 @@ struct AppShellView: View {
         switch navigationPath.last {
         case .journal, .transactions, .searchTransactions, .assistantRegister, .templates, .account, .currency:
             return true
-        case .journals, .settings, .transaction, .suggestions, .none:
+        case .journals, .settings, .transaction, .none:
             return false
         }
     }
@@ -615,8 +606,8 @@ struct EditorSheet: View {
     var body: some View {
         Group {
         switch route {
-        case .transaction(let draft, let title, let scanInvoice):
-            NavigationStack { TransactionEditorView(title: title, initialDraft: draft, scanInvoice: scanInvoice) }
+        case .transaction(let draft, let title):
+            NavigationStack { TransactionEditorView(title: title, initialDraft: draft) }
         case .newFromTemplate(let template, let title, let accountID):
             let draft = store.draft(for: template, accountID: accountID)
             TemplateTransactionEntryView(title: title, initialDraft: draft,

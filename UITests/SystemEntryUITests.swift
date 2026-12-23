@@ -2,12 +2,12 @@ import XCTest
 
 @MainActor
 final class SystemEntryUITests: XCTestCase {
-    private func launch(_ app: XCUIApplication, reset: Bool = true, wallet: Bool = false) {
+    private func launch(_ app: XCUIApplication, reset: Bool = true, prefilled: Bool = false) {
         continueAfterFailure = false
         app.launchArguments = ["--demo", "--demo-system-entry"]
-            + (reset ? ["--reset-demo"] : []) + (wallet ? ["--demo-wallet-draft"] : [])
+            + (reset ? ["--reset-demo"] : []) + (prefilled ? ["--demo-prefilled-draft"] : [])
         app.launch()
-        XCTAssertTrue(app.navigationBars[wallet ? "New Transaction" : "Journals"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars[prefilled ? "New Transaction" : "Journals"].waitForExistence(timeout: 10))
     }
     private func journal(_ app: XCUIApplication, _ name: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "SYNTHETIC \(name),")).firstMatch
@@ -127,27 +127,27 @@ final class SystemEntryUITests: XCTestCase {
         XCTAssertTrue(journal(app, "Beta").label.contains("0 Transactions"))
     }
 
-    func testWalletSuggestionIsEditableAndCancelDoesNotPostIt() throws {
+    func testPrefilledDraftIsEditableAndCancelDoesNotPostIt() throws {
         let app = XCUIApplication(); defer { app.terminate() }
-        launch(app, wallet: true)
+        launch(app, prefilled: true)
         XCTAssertTrue(app.buttons["incoming-journal-picker"].exists)
         try assertAmount(app.textFields["Amount for SYNTHETIC Bank"], "-42.5")
-        XCTAssertEqual(text(app, "Payee").value as? String, "SYNTHETIC Wallet Store")
+        XCTAssertEqual(text(app, "Payee").value as? String, "SYNTHETIC Shortcut Store")
         dismissKeyboard(app)
         let notes = text(app, "Notes")
-        enter("SYNTHETIC cancelled Wallet capture", into: notes)
+        enter("SYNTHETIC cancelled Shortcut draft", into: notes)
         XCTAssertTrue(app.navigationBars["New Transaction"].exists)
         app.navigationBars["New Transaction"].buttons["Cancel"].tap()
         app.terminate(); launch(app, reset: false)
         XCTAssertTrue(journal(app, "Alpha").label.contains("2 Transactions"))
         XCTAssertTrue(journal(app, "Beta").label.contains("0 Transactions"))
         journal(app, "Alpha").tap(); app.buttons["All"].tap()
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "register-row-", "Wallet")).firstMatch.exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "register-row-", "Shortcut")).firstMatch.exists)
     }
 
-    func testWalletDraftJournalChangeRequiresNewAccountsAndOnlySavePostsToChosenJournal() throws {
+    func testPrefilledDraftJournalChangeRequiresNewAccountsAndOnlySavePostsToChosenJournal() throws {
         let app = XCUIApplication(); defer { app.terminate() }
-        launch(app, wallet: true); dismissKeyboard(app)
+        launch(app, prefilled: true); dismissKeyboard(app)
         app.buttons["incoming-journal-picker"].tap()
         app.buttons["SYNTHETIC Beta"].tap()
         let choose = app.buttons.matching(NSPredicate(format: "label == %@", "Choose Account"))
@@ -165,25 +165,24 @@ final class SystemEntryUITests: XCTestCase {
         enter("-43.75", into: app.textFields["Amount for SYNTHETIC Beta Bank"])
         try assertAmount(app.textFields["Amount for SYNTHETIC Beta Expense"], "43.75")
         dismissKeyboard(app)
-        enter("SYNTHETIC Wallet approved", into: text(app, "Notes"))
+        enter("SYNTHETIC Shortcut approved", into: text(app, "Notes"))
         app.navigationBars["New Transaction"].buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Journals"].waitForExistence(timeout: 10))
         app.terminate(); launch(app, reset: false)
         XCTAssertTrue(journal(app, "Alpha").label.contains("2 Transactions"))
         XCTAssertTrue(journal(app, "Beta").label.contains("1 Transactions"))
         journal(app, "Beta").tap(); app.buttons["All"].tap()
-        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "register-row-", "SYNTHETIC Wallet approved")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "register-row-", "SYNTHETIC Shortcut approved")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
         app.navigationBars["Details"].buttons["Edit"].tap()
         try assertAmount(app.textFields["Amount for SYNTHETIC Beta Bank"], "-43.75")
         try assertAmount(app.textFields["Amount for SYNTHETIC Beta Expense"], "43.75")
-        XCTAssertEqual(text(app, "Payee").value as? String, "SYNTHETIC Wallet Store")
+        XCTAssertEqual(text(app, "Payee").value as? String, "SYNTHETIC Shortcut Store")
     }
 
     func testPurchaseDetailsKeepReceiptImportAfterTrackingRemoval() {
         let app = XCUIApplication(); defer { app.terminate() }
         launch(app)
-        XCTAssertFalse(app.buttons["journal-suggestions"].exists)
         openPurchase(app)
         XCTAssertFalse(app.buttons["transaction-refund-tracking"].exists)
         let receipt = app.buttons["receipt-import-picker"]

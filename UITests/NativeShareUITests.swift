@@ -42,25 +42,25 @@ final class NativeShareUITests: XCTestCase {
     }
 
     func testPhotoShareKeepsExistingAppDraftAndCancelDoesNotReplaceIt() throws {
-        let app = try launch(wallet: true)
+        let app = try launch(prefilled: true)
         let photos = sharePhoto(returnTo: app)
         assertReceipt(in: photos, extension: ".PNG")
         photos.buttons["receipt-share-cancel"].tap()
         app.activate()
-        XCTAssertEqual(app.textFields["Payee"].value as? String, "SYNTHETIC Wallet Store")
+        XCTAssertEqual(app.textFields["Payee"].value as? String, "SYNTHETIC Shortcut Store")
         app.navigationBars["New Transaction"].buttons["Cancel"].tap()
         checkBaseline(app)
     }
 
-    private func launch(wallet: Bool = false) throws -> XCUIApplication {
+    private func launch(prefilled: Bool = false) throws -> XCUIApplication {
         guard ProcessInfo.processInfo.environment["FINANCES_NATIVE_SHARE_QA"] == "1" else {
             throw XCTSkip("Set FINANCES_NATIVE_SHARE_QA=1 only on the prepared synthetic simulator.")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "--demo-system-entry", "--demo-native-share", "--reset-demo"] + (wallet ? ["--demo-wallet-draft"] : [])
+        app.launchArguments = ["--demo", "--demo-system-entry", "--demo-native-share", "--reset-demo"] + (prefilled ? ["--demo-prefilled-draft"] : [])
         app.launch()
-        XCTAssertTrue(app.navigationBars[wallet ? "New Transaction" : "Journals"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars[prefilled ? "New Transaction" : "Journals"].waitForExistence(timeout: 10))
         return app
     }
 

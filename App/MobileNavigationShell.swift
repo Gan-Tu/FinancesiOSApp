@@ -12,7 +12,6 @@ enum MobileRoute: Hashable {
     case account(UUID)
     case currency(UUID)
     case settings
-    case suggestions
     @MainActor func resolvedLedgerID(in store: MobileLedgerStore) -> UUID? {
         switch self {
         case .journal(let id), .templates(let id): id
@@ -20,7 +19,7 @@ enum MobileRoute: Hashable {
         case .account(let id): store.account(id)?.ledgerID
         case .currency(let id): store.commodity(id)?.ledgerID
         case .transaction(let id): store.transaction(id)?.ledgerID
-        case .journals, .settings, .suggestions: nil
+        case .journals, .settings: nil
         }
     }
 
@@ -48,7 +47,6 @@ enum ShellSheet: Identifiable {
 
 struct JournalsHomeScreen: View {
     @EnvironmentObject private var store: MobileLedgerStore
-    @ObservedObject private var inbox = SystemEntryRouter.shared
     @State private var journalEditMode: EditMode = .inactive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var navigationPath: [MobileRoute]
@@ -67,14 +65,6 @@ struct JournalsHomeScreen: View {
 
     var body: some View {
         List {
-            if !inbox.suggestions.isEmpty {
-                Section {
-                    NavigationLink(value: MobileRoute.suggestions) {
-                        Label("Suggestions", systemImage: "tray")
-                    }
-                    .accessibilityIdentifier("journal-suggestions")
-                }
-            }
             Section {
                 ForEach(visibleJournals) { ledger in
                     HStack(spacing: 8) {
@@ -129,7 +119,7 @@ struct JournalsHomeScreen: View {
         .animation(FinanceMotion.disclosure(reduceMotion: reduceMotion), value: hiddenJournalIDs)
         .contentMargins(.top, 16, for: .scrollContent)
         .overlay {
-            if visibleJournals.isEmpty && inbox.suggestions.isEmpty {
+            if visibleJournals.isEmpty {
                 ContentUnavailableView {
                     Label("Your Journals", systemImage: "folder")
                 } description: {

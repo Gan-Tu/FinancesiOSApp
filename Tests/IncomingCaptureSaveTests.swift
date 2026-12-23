@@ -26,9 +26,9 @@ final class IncomingCaptureSaveTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         directories.append(root)
         let store = makeStore(root, initialData: DemoData.fixture())
-        let suggestion = CaptureSuggestion(source: .applePay, date: Date(timeIntervalSince1970: 1_788_858_000), amount: 12,
-            currencyCode: "USD", merchant: "Synthetic purchase", card: "", note: "original", journalID: store.selectedLedgerID)
-        return (store, root, IncomingTransactionRequest(suggestion: suggestion))
+        let prefill = TransactionPrefill(date: Date(timeIntervalSince1970: 1_788_858_000), amount: 12,
+            currencyCode: "USD", payee: "Synthetic purchase", note: "original", journalID: store.selectedLedgerID)
+        return (store, root, IncomingTransactionRequest(prefill: prefill))
     }
 
     /// A new merchant has no category yet, so the reviewer chooses one.

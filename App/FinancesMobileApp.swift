@@ -51,8 +51,8 @@ private final class FinancesMobileLaunchState: ObservableObject {
         }
         #if DEBUG
         if CommandLine.arguments.contains("--demo"), CommandLine.arguments.contains("--demo-system-entry"),
-           CommandLine.arguments.contains("--demo-wallet-draft") {
-            SystemEntryRouter.shared.openNewTransaction(DemoData.systemEntrySuggestion())
+           CommandLine.arguments.contains("--demo-prefilled-draft") {
+            SystemEntryRouter.shared.openNewTransaction(DemoData.systemEntryPrefill())
         }
         #endif
         // Register before scene rendering so a cold silent-push launch can

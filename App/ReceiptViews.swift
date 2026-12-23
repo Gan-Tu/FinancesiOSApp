@@ -354,10 +354,11 @@ struct ReceiptPicker: View {
     @StateObject private var localSession = ReceiptImportSession()
     @Binding var assets: [AttachmentAsset]
     var textOnly = false
-    var startWithScan = false
+    /// Pages scanned before the editor opened. They are added once.
+    var scannedPages: [Data] = []
 
     var body: some View {
-        ReceiptPickerContent(assets: $assets, textOnly: textOnly, startWithScan: startWithScan,
+        ReceiptPickerContent(assets: $assets, textOnly: textOnly, scannedPages: scannedPages,
                              session: editorSession ?? localSession)
     }
 }
@@ -381,9 +382,9 @@ private struct ReceiptPickerContent: View {
     @EnvironmentObject private var store: MobileLedgerStore
     @Binding var assets: [AttachmentAsset]
     let textOnly: Bool
-    let startWithScan: Bool
+    let scannedPages: [Data]
     @ObservedObject var session: ReceiptImportSession
-    @State private var didStartInitialScan = false
+    @State private var didImportScannedPages = false
     @State private var files = false
     @State private var photos = false
     @State private var scan: ScanFormat?
@@ -416,12 +417,11 @@ private struct ReceiptPickerContent: View {
                 }
             }
             #endif
-            guard startWithScan, !didStartInitialScan else { return }
-            didStartInitialScan = true
-            importGeneration = store.attachmentImportGeneration
-            if VNDocumentCameraViewController.isSupported { scan = .images }
-            else {
-                session.start { _ in throw ValidationError(message: "Receipt scanning is unavailable on this device. Choose a file or photo instead.") }
+            guard !scannedPages.isEmpty, !didImportScannedPages else { return }
+            didImportScannedPages = true
+            let generation = store.attachmentImportGeneration
+            session.start { operationID in
+                try await importImages(scannedPages, generation: generation, operationID: operationID)
             }
         }
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -461,9 +461,7 @@ private struct ReceiptPickerContent: View {
                         let bytes = try await ReceiptScanPDF.shared.makeDocument(pages: pages)
                         try await importBytes(bytes, filename: "Receipt-\(UUID().uuidString.prefix(8)).pdf", generation: generation, operationID: operationID)
                     } else {
-                        for (index, bytes) in pages.enumerated() {
-                            try await importBytes(bytes, filename: "Receipt-\(UUID().uuidString.prefix(8))-\(index + 1).jpg", generation: generation, operationID: operationID)
-                        }
+                        try await importImages(pages, generation: generation, operationID: operationID)
                     }
                 }
             }
@@ -471,6 +469,12 @@ private struct ReceiptPickerContent: View {
         .alert("Couldn’t Add Receipt", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.clearError() } })) {
             Button("OK") { session.clearError() }
         } message: { Text(session.errorMessage ?? "") }
+    }
+
+    private func importImages(_ pages: [Data], generation: UUID, operationID: UUID) async throws {
+        for (index, bytes) in pages.enumerated() {
+            try await importBytes(bytes, filename: "Receipt-\(UUID().uuidString.prefix(8))-\(index + 1).jpg", generation: generation, operationID: operationID)
+        }
     }
 
     private func importBytes(_ bytes: Data, filename: String, generation: UUID, operationID: UUID) async throws {

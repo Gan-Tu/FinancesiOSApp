@@ -3,7 +3,7 @@ import AppIntents
 
 struct IncomingTransactionRequest: Identifiable {
     var id = UUID()
-    var suggestion: CaptureSuggestion?
+    var prefill: TransactionPrefill?
     var receiptURLs: [URL] = []
     var sharedReceiptID: UUID?
     var sharedTransaction: SharedTransaction?
@@ -13,11 +13,10 @@ struct IncomingTransactionRequest: Identifiable {
 final class SystemEntryRouter: ObservableObject {
     static let shared = SystemEntryRouter()
     enum Destination {
-        case template(UUID), incoming(IncomingTransactionRequest), suggestions
+        case template(UUID), incoming(IncomingTransactionRequest)
     }
     struct Request: Identifiable { var id = UUID(); var destination: Destination }
     @Published private(set) var requests: [Request] = []
-    @Published private(set) var suggestions: [CaptureSuggestion] = []
     @Published private(set) var editorRevision: UInt64 = 0
     @Published var error: ValidationError?
     private var catalog: SystemIntegrationCatalog?
@@ -28,24 +27,19 @@ final class SystemEntryRouter: ObservableObject {
     private var restoringReceipts = false
     private var receiptSources: [UUID: SharedReceiptInbox] = [:]
     private var editorIDs: Set<UUID> = []
-    private var suggestionsRevision: UInt64 = 0
     /// Damaged pending files are reported once per launch, not on every foreground.
     private var reportedReceiptIDs: Set<UUID> = []
-    private var reportedSuggestionCount = 0
     private let receiptInbox: SharedReceiptInbox
     private let extensionReceiptInbox: SharedReceiptInbox?
-    private let suggestionRepository: CaptureSuggestionRepository
     private let catalogRepository: SystemIntegrationCatalogRepository
     private let publishShortcutParameters: () -> Void
 
     init(receiptInbox: SharedReceiptInbox = .shared,
          extensionReceiptInbox: SharedReceiptInbox? = SystemEntryRouter.makeExtensionReceiptInbox(),
-         suggestionRepository: CaptureSuggestionRepository = .shared,
          catalogRepository: SystemIntegrationCatalogRepository = .shared,
          publishShortcutParameters: @escaping () -> Void = { FinancesAppShortcuts.updateAppShortcutParameters() }) {
         self.receiptInbox = receiptInbox
         self.extensionReceiptInbox = extensionReceiptInbox
-        self.suggestionRepository = suggestionRepository
         self.catalogRepository = catalogRepository
         self.publishShortcutParameters = publishShortcutParameters
     }
@@ -60,8 +54,8 @@ final class SystemEntryRouter: ObservableObject {
     }
 
     func openTemplate(_ templateID: UUID) { requests.append(.init(destination: .template(templateID))) }
-    func openNewTransaction(_ suggestion: CaptureSuggestion? = nil) {
-        requests.append(.init(destination: .incoming(.init(suggestion: suggestion))))
+    func openNewTransaction(_ prefill: TransactionPrefill? = nil) {
+        requests.append(.init(destination: .incoming(.init(prefill: prefill))))
     }
     func openReceipts(_ urls: [URL]) {
         Task {
@@ -144,7 +138,6 @@ final class SystemEntryRouter: ObservableObject {
         #endif
         return try? SharedReceiptStorage.inbox()
     }
-    func openSuggestions() { requests.append(.init(destination: .suggestions)) }
     func takeNext() -> Request? { requests.isEmpty || !editorIDs.isEmpty ? nil : requests.removeFirst() }
 
     func updateCatalog(data: JournalData, hiddenLedgerIDs: Set<UUID>) {
@@ -202,34 +195,6 @@ final class SystemEntryRouter: ObservableObject {
     }
 
     func waitForCatalogUpdates() async { await catalogWrite?.value; await sharedCatalogWrite?.value }
-
-    func reloadSuggestions(store: MobileLedgerStore) async {
-        suggestionsRevision &+= 1
-        let revision = suggestionsRevision
-        do {
-            let loaded = try await suggestionRepository.all()
-            let unreadable = await suggestionRepository.unreadableCount
-            if unreadable > reportedSuggestionCount {
-                self.error = ValidationError(message: "\(unreadable == 1 ? "A saved suggestion" : "\(unreadable) saved suggestions") could not be read. Your other suggestions are unaffected.")
-            }
-            reportedSuggestionCount = unreadable
-            // A crash after Save but before inbox removal cannot create a duplicate.
-            let committed = await store.durablyStoredTransactionIDs(Set(loaded.map(\.id)))
-            let completed = loaded.filter { committed.contains($0.id) }
-            for item in completed { try await suggestionRepository.remove(item.id) }
-            guard revision == suggestionsRevision else { return }
-            suggestions = loaded.filter { !committed.contains($0.id) }
-        } catch { if revision == suggestionsRevision { self.error = ValidationError(message: "Could not load Suggestions: \(error.localizedDescription)") } }
-    }
-
-    func dismissSuggestion(_ id: UUID, store: MobileLedgerStore) async {
-        suggestionsRevision &+= 1
-        do {
-            try await suggestionRepository.remove(id)
-            suggestions.removeAll { $0.id == id }
-            await reloadSuggestions(store: store)
-        } catch { self.error = ValidationError(message: "Could not remove the suggestion: \(error.localizedDescription)") }
-    }
 }
 
 /// Every editor, including editors presented by nested search/settings screens,
