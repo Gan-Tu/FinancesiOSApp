@@ -28,5 +28,5 @@
 
 ## Agent Skills
 
-- Tool-agnostic skills live in `.agents/skills/<name>/SKILL.md` (the open Agent Skills format read by Codex, Claude Code, and other agents). `.claude/skills` links to the same directories; edit the `.agents` copy only.
+- Tool-agnostic skills live in `.agents/skills/<name>/SKILL.md` (the open Agent Skills format read by Codex, Claude Code, and other agents). Edit that copy only. `.claude/` is local and ignored; never commit it.
 - Read `.agents/skills/ios-performance/SKILL.md` before investigating freezes, slow lists, or sync hitches, and before changing `MobileLedgerStore`, `SQLiteJournalStore`, `CloudKitJournalSyncCoordinator`, or register views. Update it together with `docs/PERFORMANCE.md` when a measurement changes a rule.
