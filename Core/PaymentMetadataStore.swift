@@ -193,7 +193,11 @@ import Foundation
                 }
             }
             error = ""
-        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        } catch is CancellationError {
+            // Leaving the screen cancels the request, which closes its client
+            // for good. Drop it so the next refresh connects again.
+            if stamp == generation { network?.cancel(); network = nil }
+        } catch { self.error = error.localizedDescription }
     }
     func save(_ value: PaymentAccountMetadata, expected: PaymentAccountMetadata?) async throws {
         guard !busy, !scope.isEmpty else { throw AssistError.message("Wait for card sync before saving.") }

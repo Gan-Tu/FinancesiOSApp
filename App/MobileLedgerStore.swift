@@ -208,13 +208,13 @@ private struct MobileLedgerDerivedCache {
             }
         }
 
-        let sourceOrder = Dictionary(data.transactions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        allTransactionsDateDescending = data.transactions.sorted { lhs, rhs in
-            if lhs.date == rhs.date {
-                return (sourceOrder[lhs.id] ?? .max) < (sourceOrder[rhs.id] ?? .max)
-            }
-            return lhs.date > rhs.date
-        }
+        // Sort small keys, not whole transactions. Equal dates keep journal order.
+        struct SortKey { let date: Date; let offset: Int }
+        var order: [SortKey] = []
+        order.reserveCapacity(data.transactions.count)
+        for (offset, transaction) in data.transactions.enumerated() { order.append(SortKey(date: transaction.date, offset: offset)) }
+        order.sort { lhs, rhs in lhs.date == rhs.date ? lhs.offset < rhs.offset : lhs.date > rhs.date }
+        allTransactionsDateDescending = order.map { data.transactions[$0.offset] }
         transactionsByLedgerDateDescending = Dictionary(grouping: allTransactionsDateDescending, by: \.ledgerID)
         unclearedTransactionsByLedgerDateDescending = transactionsByLedgerDateDescending.mapValues { $0.filter { !$0.cleared } }
         repeatingTransactionsByLedgerDateDescending = transactionsByLedgerDateDescending.mapValues { rows in
@@ -3153,11 +3153,14 @@ final class MobileLedgerStore: ObservableObject {
         if let selectedLedgerID { historicalTextSuggestions.prewarm(data: data, ledgerID: selectedLedgerID) }
     }
 
-    func setSceneActive(_ active: Bool, sceneID: UUID) {
+    /// `isBackground` is false while a system prompt, Control Center, or the
+    /// app switcher covers the app: it keeps full execution, so a running sync
+    /// pass continues instead of being canceled and restarted.
+    func setSceneActive(_ active: Bool, sceneID: UUID, isBackground: Bool = true) {
         let wasActive = isForegroundActive
         if active { activeSceneIDs.insert(sceneID) } else { activeSceneIDs.remove(sceneID) }
         guard wasActive != isForegroundActive else {
-            if !isForegroundActive { cloudSyncCoordinator.suspendForegroundWork() }
+            if !isForegroundActive && isBackground { leaveForegroundSync() }
             return
         }
         if !active && !backupFileOperationInProgress {
@@ -3172,11 +3175,26 @@ final class MobileLedgerStore: ObservableObject {
             refreshSystemIntegrations()
             refreshDailyBalancesIfNeeded()
             if let selectedLedgerID { historicalTextSuggestions.prewarm(data: data, ledgerID: selectedLedgerID) }
+            cloudSyncCoordinator.clearLocalBackoff()
             synchronizeIfEnabled()
-        } else {
-            deferredCloudSaveToken = nil
-            cloudSyncCoordinator.suspendForegroundWork()
+        } else if isBackground {
+            leaveForegroundSync()
         }
+    }
+
+    /// An entry added just before leaving still reaches the other devices: the
+    /// running or due pass finishes on a bounded system lease. With nothing to
+    /// send, suspend as before.
+    private func leaveForegroundSync() {
+        let hasUnsentChanges = deferredCloudSaveToken != nil
+        deferredCloudSaveToken = nil
+        guard hasUnsentChanges || cloudSyncCoordinator.isSyncing, cloudKitSyncDependencies.automaticTriggersEnabled,
+              data.syncEnabled, !requiresJournalRecovery, !backupFileOperationInProgress else {
+            cloudSyncCoordinator.suspendForegroundWork()
+            return
+        }
+        let lease = MobilePersistenceBackgroundLease()
+        if !cloudSyncCoordinator.finishBeforeSuspension(hasUnsentChanges: hasUnsentChanges, completion: { lease.end() }) { lease.end() }
     }
 
     func synchronizeIfEnabled(requireFollowUpIfBusy: Bool = false) {
@@ -3279,7 +3297,9 @@ final class MobileLedgerStore: ObservableObject {
             return
         }
         if foregroundSyncTriggers == nil {
-            foregroundSyncTriggers = CloudKitForegroundSyncTriggers(dependencies: foregroundTriggerDependencies) { [weak self] in
+            foregroundSyncTriggers = CloudKitForegroundSyncTriggers(dependencies: foregroundTriggerDependencies, onReconnect: { [weak self] in
+                self?.cloudSyncCoordinator.clearLocalBackoff()
+            }) { [weak self] in
                 self?.synchronizeIfEnabled(requireFollowUpIfBusy: true)
             }
         }
@@ -3481,6 +3501,19 @@ final class MobileLedgerStore: ObservableObject {
     func lockApp() {
         guard isPasswordLockEnabled else { return }
         isUnlocked = false
+    }
+
+    /// Lock once the app has left the screen. A window that is still active on
+    /// iPad keeps the session the user is working in.
+    func lockAfterLeaving() {
+        guard !isForegroundActive else { return }
+        lockApp()
+    }
+
+    /// Only `BiometricUnlock` calls this, after the system verified the user.
+    func unlockAfterDeviceAuthentication() {
+        validationError = nil
+        isUnlocked = true
     }
 
     func verifyPassword(_ password: String) -> Bool {

@@ -260,7 +260,11 @@ struct ReceiptPreferences: Codable, Equatable, Sendable {
                 if cache.pending == nil { error = ""; return }
             }
             throw AssistError.message("Receipt settings changed again in iCloud. Refresh to retry.")
-        } catch is CancellationError {} catch {
+        } catch is CancellationError {
+            // Leaving the screen cancels the request, which closes its client
+            // for good. Drop it so the next refresh connects again.
+            if stamp == generation { network?.cancel(); network = nil }
+        } catch {
             if stamp == generation { self.error = error.localizedDescription }
         }
     }

@@ -41,6 +41,8 @@ Everything the user sees is driven by one `@MainActor` object, `MobileLedgerStor
 7. **Keep `data.didSet` cheap.** Anything added there runs on every mutation. Compare inputs first (as `HomeScreenQuickActions.update` does) and defer real work.
 8. **Bookkeeping installs stay silent.** `installSyncTimestamp` changes only `lastSyncedAt`: no publish, no badge or shortcut refresh, and the validated value is kept. Do not route another field through it unless nothing renders, validates, or exports that field.
 9. **Repeating entries are indexed once per call.** Do not add a filter over `journal.transactions` or a calendar call per transaction inside the per-rule code in `RecurringJournalEditor`. Extend `MaterializationIndex` instead, and keep its invariants: materialization only appends rows, and generated rows always carry their rule.
+10. **Extending a series rewrites all of it.** Every occurrence embeds the series cursor, so one added row re-encodes and uploads every row. Keep the `topUpSlackMonths` wait for unlimited series; never extend on each day or pass.
+11. **Total first, then roll up.** Combine postings per (account, currency) before walking parent groups, and sort small keys rather than whole `LedgerTransaction` values.
 
 ## 3. Rules for SQLite
 
@@ -60,6 +62,7 @@ Everything the user sees is driven by one `@MainActor` object, `MobileLedgerStor
 4. The flush at pass start and in the upload loop is awaited, and so is the end of the pass (`cloudKitSyncDidFinishAsync`). Do not add synchronous flushes to the pass.
 5. `CloudKitJournalMerger.applying` must not write a value that is already equal. An echo-only merge then shares storage with the live journal, which keeps `hasIdenticalContent`, the SQLite diff, and `cloudKitValidate` constant time.
 6. When another device changed up to 64 one-off transactions and nothing else, `refreshDerivedCacheForRemoteTransactionChanges` applies them through the single-row helpers (deletions first, then changes in journal order). It must decline, leaving the full `refreshDerivedCache()`, for other record families, repeating entries, larger changes, or reordered rows. Known remaining cost: that full rebuild still runs on the main actor; moving it off-main needs a precomputed cache handed into `cloudKitCommitRemote`, so do not attempt it piecemeal.
+7. One bad record must not stop the queue. A failure that repeats on every pass (a dangling reference, a missing receipt file) blocks all sync; resolve it, or skip that record and report it after the rest is sent.
 
 ## 5. Rules for SwiftUI views
 

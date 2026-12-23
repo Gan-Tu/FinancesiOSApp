@@ -111,6 +111,63 @@ final class AccountBalanceAndImportedEditTests: XCTestCase {
         for account in data.accounts { XCTAssertEqual(values(store.balanceRows(for: account.id)), values(expected.balances[account.id] ?? []), account.name) }
     }
 
+    func testBalanceTotalsMatchWalkingEveryPostingThroughItsGroups() throws {
+        let ledgers = [Ledger(name: "A"), Ledger(name: "B")]
+        var data = JournalData(ledgers: ledgers, selectedLedgerID: ledgers[0].id)
+        for ledger in ledgers {
+            let currencies = ["USD", "EUR"].map { Commodity(ledgerID: ledger.id, symbol: $0, name: $0) }
+            data.commodities += currencies
+            var parents: [UUID?] = [nil]
+            for index in 0..<24 {
+                let account = Account(ledgerID: ledger.id, parentID: parents[index * 7 % parents.count], commodityID: index % 5 == 0 ? nil : currencies[index % 2].id,
+                                      name: "\(index)", kind: index % 3 == 0 ? .expense : .asset)
+                data.accounts.append(account); parents.append(account.id)
+            }
+            let accounts = data.accounts.filter { $0.ledgerID == ledger.id }
+            for index in 0..<400 {
+                let amount = Decimal(index * 37 % 1009) / 100
+                data.transactions.append(LedgerTransaction(ledgerID: ledger.id, date: Date(timeIntervalSince1970: Double(1_700_000_000 + index * 50_021 % 9_000_000)),
+                    payee: "", note: "", number: "", cleared: true, postings: [
+                        Posting(accountID: accounts[index * 11 % 24].id, commodityID: index % 4 == 0 ? nil : currencies[index % 2].id, amount: -amount),
+                        Posting(accountID: accounts[index * 5 % 24].id, commodityID: index % 7 == 0 ? nil : currencies[index % 2].id, amount: amount)]))
+            }
+        }
+        let cutoff = Date(timeIntervalSince1970: 1_706_000_000)
+        let accounts = Dictionary(uniqueKeysWithValues: data.accounts.map { ($0.id, $0) })
+        var expected: [UUID: [UUID?: Decimal]] = [:]
+        for row in data.transactions where row.date < cutoff {
+            let fallback = data.commodities.first { $0.ledgerID == row.ledgerID }?.id
+            for posting in row.postings {
+                var next: UUID? = posting.accountID
+                while let id = next {
+                    expected[id, default: [:]][posting.commodityID ?? accounts[posting.accountID]?.commodityID ?? fallback, default: 0] += posting.amount
+                    next = accounts[id]?.parentID
+                }
+            }
+        }
+        let projection = AccountBalanceProjection.build(data: data, rows: data.transactions, cutoff: cutoff)
+        func nonzero(_ values: [UUID?: Decimal]) -> [UUID?: Decimal] { values.filter { $0.value != .zero } }
+        for account in data.accounts {
+            let actual = Dictionary(uniqueKeysWithValues: (projection.balances[account.id] ?? []).map { ($0.commodityID, $0.amount) })
+            XCTAssertEqual(nonzero(actual), nonzero(expected[account.id] ?? [:]), account.name)
+        }
+        XCTAssertTrue(expected.values.contains { $0.count > 1 })
+    }
+
+    func testRegisterOrderIsNewestFirstAndKeepsJournalOrderForEqualDates() throws {
+        var data = DemoData.fixture(); data.syncEnabled = false
+        let template = data.transactions[0]
+        data.transactions = (0..<200).map { index in
+            var row = template; row.id = UUID(); row.payee = "\(index)"
+            for posting in row.postings.indices { row.postings[posting].id = UUID() }
+            row.recurrenceRule = nil; row.attachment = nil; row.externalTransactionID = nil
+            row.date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index * 13 % 17)); return row
+        }
+        let store = makeStore(data)
+        let expected = data.transactions.enumerated().sorted { ($1.element.date, $0.offset) < ($0.element.date, $1.offset) }.map(\.element.id)
+        XCTAssertEqual(store.registerSourceRows(ledgerID: template.ledgerID).map(\.id), expected)
+    }
+
     func testZeroSplitPreservationStillRejectsNewAndEntirelyZeroPostings() async throws {
         var data = DemoData.fixture()
         let first = data.transactions[0].postings[0]

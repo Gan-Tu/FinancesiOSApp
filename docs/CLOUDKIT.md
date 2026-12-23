@@ -17,6 +17,14 @@ A new device starts with no records and downloads before uploading. Local edits 
 
 The development schema is provided at `CloudKit/FinancesPrivate.ckdb`. Verify it against the existing container rather than creating a second incompatible schema. Production schema deployment and TestFlight validation are separate from Development tests. Apple documents [schema deployment](https://developer.apple.com/documentation/CloudKit/deploying-an-icloud-container-s-schema) and [container environments](https://developer.apple.com/documentation/cloudkit/ckcontainer).
 
+### When devices disagree or a pass fails
+
+- An account or currency deleted on one device while another device used it offline is kept: the entry wins, and the deletion is withdrawn or the record is uploaded again. Unused records are still deleted everywhere.
+- After a temporary failure the app schedules its own retry (30 seconds, doubling to 15 minutes). Returning to the app, a restored network, or **Synchronize Now** skips that wait. A pause requested by iCloud is always honored.
+- Leaving the app with unsent changes gives the pass the same 20-second allowance a push gets; anything unfinished stays queued.
+- A batch holds at most 50 records and about 15 MB of receipts. A receipt whose file is missing stays queued and is reported after everything else has been sent.
+- An unlimited repeating series is extended once its remaining schedule falls within three months of the five-year horizon, not every day. Every occurrence stores the series cursor, so each extension rewrites and uploads the whole series. The Mac app needs the same rule to stop its own daily rewrites.
+
 ## Device acceptance
 
 1. Use signed Debug builds of both apps on the same Apple Account. Start with a synthetic journal.

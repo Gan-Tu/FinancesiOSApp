@@ -18,19 +18,27 @@ struct AccountBalanceProjection: @unchecked Sendable {
         let accountsByLedger = Dictionary(grouping: data.accounts, by: \.ledgerID)
         let defaults = Dictionary(grouping: data.commodities, by: \.ledgerID).compactMapValues { $0.first?.id }
         func symbol(_ id: UUID?) -> String { id.flatMap { currencies[$0]?.symbol } ?? "USD" }
-        var values: [UUID: [UUID?: Decimal]] = [:]
+        // Total each posting's own account first, then add every total to its
+        // parent groups once. Walking the groups per posting repeated the same
+        // few additions for every transaction in the journal.
+        struct Slot: Hashable { let accountID: UUID; let currencyID: UUID? }
+        var direct: [Slot: Decimal] = [:]
         for (index, transaction) in rows.enumerated() {
             if index.isMultiple(of: 128) { try cancellationCheck() }
             guard transaction.date < cutoff else { continue }
             for posting in transaction.postings {
                 let currency = posting.commodityID ?? accounts[posting.accountID]?.commodityID ?? defaults[transaction.ledgerID]
-                var accountID: UUID? = posting.accountID
-                var depth = 0
-                while let id = accountID, let account = accounts[id], depth < accounts.count {
-                    values[id, default: [:]][currency, default: .zero] += posting.amount
-                    accountID = account.parentID
-                    depth += 1
-                }
+                direct[Slot(accountID: posting.accountID, currencyID: currency), default: .zero] += posting.amount
+            }
+        }
+        var values: [UUID: [UUID?: Decimal]] = [:]
+        for (slot, amount) in direct {
+            var accountID: UUID? = slot.accountID
+            var depth = 0
+            while let id = accountID, let account = accounts[id], depth < accounts.count {
+                values[id, default: [:]][slot.currencyID, default: .zero] += amount
+                accountID = account.parentID
+                depth += 1
             }
         }
         let balances = values.mapValues { values in

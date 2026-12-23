@@ -313,6 +313,27 @@ final class RecurringJournalEditorTests: XCTestCase {
         XCTAssertEqual(Array(nextDay.transactions.prefix(projected.transactions.count)), projected.transactions)
     }
 
+    func testUnlimitedSeriesWaitsForItsSlackBeforeRewritingEveryOccurrence() throws {
+        let f = Fixture()
+        var first = f.anchor; first.recurrenceRule = RecurrenceRule(frequency: .daily)
+        let start = f.day(2026, 1, 10)
+        let journal = try RecurringJournalEditor.apply(first, replacing: nil, in: f.journal, referenceDate: start, calendar: f.calendar)
+        func topUp(_ date: Date, _ data: JournalData) -> JournalData { RecurringJournalEditor.materialized(data, referenceDate: date, calendar: f.calendar) }
+        for day in [f.day(2026, 1, 11), f.day(2026, 2, 10), f.day(2026, 4, 9)] {
+            XCTAssertEqual(topUp(day, journal).transactions, journal.transactions, "No row may change while the series still covers its horizon")
+        }
+        let later = f.day(2026, 4, 20)
+        let extended = topUp(later, journal)
+        XCTAssertGreaterThan(extended.transactions.count, journal.transactions.count)
+        let last = try XCTUnwrap(extended.transactions.map(\.date).max())
+        let horizon = try XCTUnwrap(f.calendar.date(byAdding: .year, value: RecurringJournalEditor.horizonYears, to: later))
+        XCTAssertEqual(f.calendar.startOfDay(for: last), f.calendar.startOfDay(for: horizon))
+        let days = extended.transactions.map { f.calendar.startOfDay(for: $0.date) }
+        XCTAssertEqual(Set(days).count, days.count, "Waiting must not repeat a day")
+        XCTAssertEqual(f.calendar.dateComponents([.day], from: try XCTUnwrap(days.min()), to: try XCTUnwrap(days.max())).day, days.count - 1, "or skip one")
+        XCTAssertEqual(topUp(f.day(2026, 4, 21), extended).transactions, extended.transactions)
+    }
+
     private func roundTrip(_ journal: JournalData) throws -> JournalData {
         try JSONDecoder().decode(JournalData.self, from: JSONEncoder().encode(journal))
     }

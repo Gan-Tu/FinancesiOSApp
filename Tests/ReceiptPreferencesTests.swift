@@ -34,6 +34,44 @@ private actor PreferencesTestCloud: CloudKitSyncTransport {
     nonisolated func cancel() {}
 }
 
+/// Like the live client, one canceled request closes it for good.
+private final class ClosingTransport: CloudKitSyncTransport, @unchecked Sendable {
+    let base = PreferencesTestCloud()
+    private let lock = NSLock()
+    private var interrupts = false
+    private var closed = false
+    func interruptNext() { lock.withLock { interrupts = true } }
+    private func check() throws {
+        try lock.withLock {
+            if interrupts { interrupts = false; closed = true }
+            if closed { throw CancellationError() }
+        }
+    }
+    func accountIdentifier() async throws -> String { try check(); return try await base.accountIdentifier() }
+    func prepareZone() async throws { try check() }
+    func fetchChanges(since: Data?) async throws -> CloudKitSyncPage { try check(); return try await base.fetchChanges(since: since) }
+    func modifyRecords(_ records: [CloudKitSyncRecord]) async throws -> CloudKitSyncModifyResult { try check(); return try await base.modifyRecords(records) }
+    /// Stands in for the replacement client the store creates after dropping this one.
+    func cancel() { lock.withLock { closed = false } }
+}
+
+@MainActor final class InterruptedSettingsRefreshTests: XCTestCase {
+    func testSettingsAndCardsRefreshAgainAfterAnInterruptedRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clouds = (0..<3).map { _ in ClosingTransport() }
+        let assistant = AssistantPreferencesStore(directory: root.appendingPathComponent("a"), network: clouds[0])
+        let receipts = ReceiptPreferencesStore(directory: root.appendingPathComponent("r"), network: clouds[1])
+        let cards = PaymentMetadataStore(directory: root.appendingPathComponent("c"), network: clouds[2])
+        for cloud in clouds { cloud.interruptNext() }
+        await assistant.refresh(); await receipts.refresh(); await cards.refresh()
+        XCTAssertFalse(assistant.ready); XCTAssertFalse(receipts.ready); XCTAssertTrue(cards.scope.isEmpty)
+        await assistant.refresh(); await receipts.refresh(); await cards.refresh()
+        XCTAssertTrue(assistant.ready); XCTAssertTrue(receipts.ready); XCTAssertFalse(cards.scope.isEmpty)
+        assistant.disconnect(); receipts.disconnect()
+    }
+}
+
 @MainActor final class AssistantPreferencesTests: XCTestCase {
     private var directories: [URL] = []
     private func make(_ cloud: PreferencesTestCloud, directory: URL? = nil) -> AssistantPreferencesStore {

@@ -6,6 +6,10 @@ import Foundation
 enum RecurringJournalEditor {
     enum Scope: Equatable { case occurrence, future }
     static let horizonYears = 5
+    /// An unlimited series already covered this close to the horizon waits for
+    /// a later top-up. Every occurrence embeds the series cursor, so extending
+    /// a daily series by one row a day rewrote and re-uploaded all of its rows.
+    static let topUpSlackMonths = 3
 
     static func anchor(ruleID: UUID, in rows: [LedgerTransaction]) -> LedgerTransaction? {
         rows.filter { $0.recurrenceRule?.id == ruleID }.min(by: precedes)
@@ -267,7 +271,7 @@ enum RecurringJournalEditor {
         var index = MaterializationIndex(journal.transactions)
         for id in ruleIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
             materialize(ruleID: id, in: &result, referenceDate: referenceDate, calendar: calendar, deletedIDs: deletedIDs,
-                        index: &index)
+                        index: &index, isTopUp: true)
         }
         return result
     }
@@ -327,12 +331,19 @@ enum RecurringJournalEditor {
     }
 
     private static func materialize(ruleID: UUID, in journal: inout JournalData, referenceDate: Date, calendar: Calendar, deletedIDs: Set<UUID>,
-                                    index: inout MaterializationIndex) {
+                                    index: inout MaterializationIndex, isTopUp: Bool = false) {
         if var rule = anchor(ruleID: ruleID, in: index.rows(ruleID: ruleID))?.recurrenceRule, rule.continuation != nil {
             let activeCalendar = rule.continuation!.calendar
             let ledgerID = anchor(ruleID: ruleID, in: index.rows(ruleID: ruleID))?.ledgerID
-            let horizonDay = max(horizon(referenceDate, calendar: activeCalendar),
-                                 index.latestOneOffDay(ledgerID: ledgerID, calendar: activeCalendar))
+            let calendarHorizon = horizon(referenceDate, calendar: activeCalendar)
+            let oneOffDay = index.latestOneOffDay(ledgerID: ledgerID, calendar: activeCalendar)
+            let horizonDay = max(calendarHorizon, oneOffDay)
+            if isTopUp, rule.occurrenceCount == nil, rule.endDate == nil,
+               let next = scheduledDate(index: rule.continuation!.nextOccurrenceIndex, rule: rule,
+                                        anchor: rule.continuation!.anchorDate, calendar: activeCalendar) {
+                let covered = activeCalendar.date(byAdding: .month, value: -topUpSlackMonths, to: calendarHorizon) ?? calendarHorizon
+                if activeCalendar.startOfDay(for: next) > max(covered, oneOffDay) { return }
+            }
             var more: Bool
             repeat {
                 let rows = index.rows(ruleID: ruleID)

@@ -86,3 +86,21 @@ The new code was compared with the previous implementation on 3,720 randomized c
 **Changes from another device.** Any remote change rebuilt every derived cache on the main actor (12.6 ms for 5,000 and 25.2 ms for 10,000 synthetic transactions in an optimized Mac build, before register invalidation). Up to 64 changed one-off transactions are now applied through the same targeted helpers that local single-row edits use (`refreshDerivedCacheForRemoteTransactionChanges`). Other record families, repeating entries, larger changes, and reordered rows still take the full rebuild.
 
 Verification: `MobileCompanionTests` compares every cached view (all scopes, per-account and per-currency registers, balances, totals, amounts, account flows, search, recurrence anchors) between the targeted update and a store rebuilt from the same journal, checks that the fallbacks still rebuild, and checks that a finished pass stores its timestamp without publishing. `SQLiteCloudKitSyncTests` covers the mirror existence check and the receipt echo conditions. The sync-pass changes were verified for behavior, not timed: that suite's wall time varied between 4 s and 37 s on the same build, so it is not a usable benchmark. Frame pacing on a device was not measured as part of this change.
+
+## Cache rebuilds, series top-ups, and stalled passes (December 22, 2026)
+
+Medians in an optimized build on the same Mac, old and new versions run alternately; a phone is slower.
+
+| Synthetic work | Before | After |
+| --- | ---: | ---: |
+| Full derived-cache rebuild, 10,000 transactions | 36 ms | 22 ms |
+| Full derived-cache rebuild, 30,000 transactions | 109 ms | 67 ms |
+| Merge 2,000 changed transactions into 10,000 | 45 ms | 34 ms |
+| Rows rewritten by 30 daily top-ups of one unlimited daily series | 55,275 | 0 |
+
+- The rebuild sorts (date, offset) keys instead of whole transactions, and `AccountBalanceProjection` totals each account and currency once before adding the result to its parent groups. It used to walk the groups for every posting.
+- Every occurrence of a repeating series embeds the series cursor, so extending a series rewrites, re-encodes, and uploads all of its rows. An unlimited daily series was extended by one row a day. `materialized` now leaves an unlimited series alone until its next slot is within `topUpSlackMonths` (3) of the horizon. Edits and explicit saves still fill the whole horizon. One extension still costs one rewrite of the series.
+- Large pulls look transactions and receipt owners up by ID instead of scanning per record. Decoding now dominates a merge.
+- `AssistantTools` encodes only the requested page, totals balances in one pass, and groups a summary by month once with one formatter.
+
+Verification: `AccountBalanceAndImportedEditTests` compares the projection with a per-posting walk (nested groups, two currencies, fallback currencies, a cutoff) and pins register order for equal dates. `CloudKitJournalSyncTests` compares a batched merge with applying each record alone. `RecurringJournalEditorTests` checks that waiting changes no row, then neither repeats nor skips a day. `AssistantTests` compares balances, months, and pages with per-row calculations. Frame pacing on a device was not measured.

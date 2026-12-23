@@ -14,6 +14,8 @@ struct CloudKitSyncDependencies: Sendable {
     var now: @Sendable () -> Date = { Date() }
     /// Shorter than iOS's background execution allowance; injectable for deterministic tests.
     var backgroundRefreshDeadline: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(20)) }
+    /// Waits out a failed pass's pause before the one scheduled retry.
+    var waitForRetry: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
 
     /// Optional instrumentation runs after a database operation is admitted.
     var beforeDatabaseOperation: (@Sendable () -> Void)? = nil
@@ -158,8 +160,13 @@ final class CloudKitJournalSyncCoordinator {
     private var activePassIsBackgroundOwned = false
     private var backgroundRequests: [UUID: CloudKitBackgroundRefreshRequest] = [:]
     private var remoteChangeGeneration: UInt64 = 0
-    private var retryNotBefore: Date?
+    /// A pause iCloud asked for. Always honored, even by a manual sync.
+    private var serverPauseUntil: Date?
+    /// Our own backoff after a transient failure. A manual sync, a restored
+    /// network, or returning to the app clears it.
+    private var localBackoffUntil: Date?
     private var failureCount = 0
+    private var retryTask: Task<Void, Never>?
     private nonisolated static let databaseQueue = DispatchQueue(label: "Finances.CloudKit.database", qos: .utility)
 
     init(host: any CloudKitJournalSyncHost, dependencies: CloudKitSyncDependencies = .live) {
@@ -184,12 +191,14 @@ final class CloudKitJournalSyncCoordinator {
     @discardableResult
     private func startPass(reportProgress: Bool, backgroundOwned: Bool) -> UUID? {
         guard activeID == nil, let host, host.cloudKitJournalData.syncEnabled else { return nil }
-        if let retryNotBefore, retryNotBefore > dependencies.now() {
+        if let serverPauseUntil, serverPauseUntil > dependencies.now() {
             if reportProgress {
                 host.cloudKitSyncDidUpdate(.failed(message: "Waiting for iCloud", detail: "iCloud requested a pause. Your changes remain saved on this device."))
             }
             return nil
         }
+        if reportProgress { localBackoffUntil = nil }
+        if let localBackoffUntil, localBackoffUntil > dependencies.now() { return nil }
         guard let configuration = dependencies.configuration() else {
             if reportProgress {
                 let message = CloudKitSyncConfiguration().validationErrorForCurrentApplication()
@@ -199,6 +208,7 @@ final class CloudKitJournalSyncCoordinator {
             }
             return nil
         }
+        retryTask?.cancel(); retryTask = nil
         let id = UUID()
         let gate = CloudKitPersistenceGate()
         activeID = id
@@ -213,31 +223,29 @@ final class CloudKitJournalSyncCoordinator {
         return id
     }
 
+    /// The network or the user is back, so an earlier transient failure says
+    /// nothing about the next attempt.
+    func clearLocalBackoff() { localBackoffUntil = nil }
+
+    private func scheduleRetry() {
+        retryTask?.cancel(); retryTask = nil
+        guard dependencies.automaticTriggersEnabled, !activePassIsBackgroundOwned,
+              let deadline = [serverPauseUntil, localBackoffUntil].compactMap({ $0 }).max() else { return }
+        let delay = max(0, deadline.timeIntervalSince(dependencies.now())) + 0.5
+        let wait = dependencies.waitForRetry
+        retryTask = Task { [weak self] in
+            do { try await wait(delay) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            self.synchronize(reportProgress: false)
+        }
+    }
+
     /// Returns on its own deadline even if a joined manual transport ignores cancellation.
     /// Only a still-owned exact pass with no remaining push watchers may be canceled.
     func backgroundRefresh(isForeground: Bool = false) async -> CloudKitBackgroundRefreshOutcome {
         guard !Task.isCancelled, let host, host.cloudKitJournalData.syncEnabled else { return .noData }
-        let passID: UUID
-        let waitsForFollowUp: Bool
-        if let current = activeID {
-            if isForeground {
-                activePassIsBackgroundOwned = false
-                // The foreground still needs the post-checkpoint fetch even if
-                // the APNs completion budget expires before this pass ends.
-                needsFollowUp = true
-            }
-            passID = current; waitsForFollowUp = true
-        } else if let started = startPass(reportProgress: false, backgroundOwned: !isForeground) {
-            passID = started; waitsForFollowUp = false
-        } else { return .failed }
-        let request = CloudKitBackgroundRefreshRequest(passID: passID, waitsForFollowUp: waitsForFollowUp, generation: remoteChangeGeneration)
-        backgroundRequests[request.id] = request
-        let waitForDeadline = dependencies.backgroundRefreshDeadline
-        request.deadlineTask = Task { [weak self, weak request] in
-            do { try await waitForDeadline() } catch { return }
-            guard !Task.isCancelled, let self, let request else { return }
-            self.finishBackgroundRequest(request.id, outcome: .failed, mayCancelOwnedPass: true)
-        }
+        guard let request = registerBackgroundRequest(isForeground: isForeground) else { return .failed }
         let id = request.id
         return await withTaskCancellationHandler {
             await request.value()
@@ -248,9 +256,51 @@ final class CloudKitJournalSyncCoordinator {
         }
     }
 
+    /// Joins the active pass or starts one, bounded by the background deadline.
+    private func registerBackgroundRequest(isForeground: Bool, followsActivePass: Bool = true) -> CloudKitBackgroundRefreshRequest? {
+        let passID: UUID
+        let waitsForFollowUp: Bool
+        if let current = activeID {
+            if isForeground {
+                activePassIsBackgroundOwned = false
+                // The foreground still needs the post-checkpoint fetch even if
+                // the APNs completion budget expires before this pass ends.
+                needsFollowUp = true
+            }
+            passID = current; waitsForFollowUp = followsActivePass
+        } else if let started = startPass(reportProgress: false, backgroundOwned: !isForeground) {
+            passID = started; waitsForFollowUp = false
+        } else { return nil }
+        let request = CloudKitBackgroundRefreshRequest(passID: passID, waitsForFollowUp: waitsForFollowUp, generation: remoteChangeGeneration)
+        backgroundRequests[request.id] = request
+        let waitForDeadline = dependencies.backgroundRefreshDeadline
+        request.deadlineTask = Task { [weak self, weak request] in
+            do { try await waitForDeadline() } catch { return }
+            guard !Task.isCancelled, let self, let request else { return }
+            self.finishBackgroundRequest(request.id, outcome: .failed, mayCancelOwnedPass: true)
+        }
+        return request
+    }
+
+    /// The app is leaving with work to send. Give the pass the same bounded
+    /// lease a push gets instead of canceling it, and report when it is over so
+    /// the host can release its background time. Returns false, having
+    /// suspended as usual, when no pass can run.
+    func finishBeforeSuspension(hasUnsentChanges: Bool, completion: @escaping @MainActor () -> Void) -> Bool {
+        guard host?.cloudKitJournalData.syncEnabled == true,
+              let request = registerBackgroundRequest(isForeground: false, followsActivePass: hasUnsentChanges) else {
+            suspendForegroundWork()
+            return false
+        }
+        suspendForegroundWork()
+        Task { _ = await request.value(); completion() }
+        return true
+    }
+
     /// A scene leaving the foreground has no open-ended execution allowance.
     /// Preserve only work covered by a still-live APNs completion lease.
     func suspendForegroundWork() {
+        retryTask?.cancel(); retryTask = nil
         guard let id = activeID, !activePassIsBackgroundOwned else { return }
         needsFollowUp = false; reportsProgress = false
         if backgroundRequests.values.contains(where: { $0.passID == id }) {
@@ -305,6 +355,7 @@ final class CloudKitJournalSyncCoordinator {
     /// Retire ownership first. Late callbacks cannot finish, report errors, or
     /// erase the state of a replacement pass started by a rapid Off/On toggle.
     func cancel() {
+        retryTask?.cancel(); retryTask = nil
         for request in backupClients.values { request.progress.cancel(); request.client.cancel() }
         backupClients.removeAll()
         retireActivePass()
@@ -826,7 +877,8 @@ final class CloudKitJournalSyncCoordinator {
             try await host.cloudKitSyncDidFinishAsync(at: dependencies.now())
             try check(id, gate: gate)
             failureCount = 0
-            retryNotBefore = nil
+            serverPauseUntil = nil
+            localBackoffUntil = nil
             succeeded = true
             host.cloudKitSyncDidUpdate(.succeeded(message: "Synced with iCloud", detail: fetched.isEmpty && uploaded == 0 ? "Everything is up to date." : "Downloaded \(fetched.count) changes and uploaded \(uploaded) changes."))
         } catch {
@@ -842,7 +894,10 @@ final class CloudKitJournalSyncCoordinator {
             }
             if case CloudKitSyncError.retryable(_, let delay) = error {
                 failureCount = min(failureCount + 1, 6)
-                retryNotBefore = dependencies.now().addingTimeInterval(max(delay ?? 0, min(30 * pow(2, Double(failureCount - 1)), 900)))
+                let now = dependencies.now()
+                serverPauseUntil = delay.map { now.addingTimeInterval($0) }
+                localBackoffUntil = now.addingTimeInterval(min(30 * pow(2, Double(failureCount - 1)), 900))
+                scheduleRetry()
             }
             host?.cloudKitSyncDidUpdate(.failed(message: "iCloud sync paused", detail: error.localizedDescription))
             if reportsProgress { host?.cloudKitSyncDidFail(error.localizedDescription) }
@@ -944,7 +999,12 @@ final class CloudKitJournalSyncCoordinator {
             throw CloudKitSyncError.reviewRequired(result.1)
         }
         let previous = host.cloudKitJournalData
-        let candidate = try CloudKitJournalMerger.applying(applicable, to: previous)
+        var candidate = try CloudKitJournalMerger.applying(applicable, to: previous)
+        if CloudKitJournalMerger.mayDropReferences(applicable, pending: pending) {
+            candidate = try CloudKitJournalMerger.keepingReferencedRecords(candidate, applying: applicable, to: previous) {
+                try host.cloudKitSQLiteStore.knownCloudKitRecord(forKey: $0, contextKey: context)
+            }
+        }
         try host.cloudKitValidate(candidate)
         let retainedAssets = candidate.transactions.flatMap { $0.attachment?.assets ?? [] }
         let retained = Set(retainedAssets.map(\.id))
@@ -1128,6 +1188,12 @@ enum CloudKitJournalMerger {
             guard values.contains(where: matches) else { return }
             values.removeAll(where: matches)
         }
+        // Large pulls look rows up by ID instead of scanning once per record.
+        var transactionPositions: [UUID: Int]?
+        if records.lazy.filter({ $0.recordType == "transaction" }).prefix(9).count > 8 {
+            transactionPositions = Dictionary(candidate.transactions.enumerated().map { ($0.element.id, $0.offset) },
+                                              uniquingKeysWith: { first, _ in first })
+        }
         for record in records where record.operation != "delete" {
             switch record.recordType {
             case "journal_metadata":
@@ -1152,7 +1218,13 @@ enum CloudKitJournalMerger {
             case "transaction":
                 let value = try identified(record, as: LedgerTransaction.self)
                 try requireParent(record, value.ledgerID)
-                replace(value, in: &candidate.transactions)
+                if transactionPositions == nil { replace(value, in: &candidate.transactions) }
+                else if let index = transactionPositions?[value.id] {
+                    if candidate.transactions[index] != value { candidate.transactions[index] = value }
+                } else {
+                    transactionPositions?[value.id] = candidate.transactions.count
+                    candidate.transactions.append(value)
+                }
             case "transaction_template":
                 let value = try identified(record, as: TransactionTemplate.self)
                 try requireParent(record, value.ledgerID)
@@ -1162,9 +1234,19 @@ enum CloudKitJournalMerger {
             default: throw CloudKitSyncError.invalidData("An iCloud record uses an unsupported schema. Update the app before syncing.")
             }
         }
-        for record in records where record.recordType == "attachment_asset" && record.operation != "delete" {
-            let asset = try identified(record, as: AttachmentAsset.self)
+        let receipts = records.filter { $0.recordType == "attachment_asset" && $0.operation != "delete" }
+        var receiptOwners: [UUID: [Int]] = [:]
+        if !receipts.isEmpty {
+            let wanted = Set(receipts.compactMap { UUID(uuidString: $0.recordID) })
             for index in candidate.transactions.indices {
+                for id in Set(candidate.transactions[index].attachment?.assets.map(\.id) ?? []) where wanted.contains(id) {
+                    receiptOwners[id, default: []].append(index)
+                }
+            }
+        }
+        for record in receipts {
+            let asset = try identified(record, as: AttachmentAsset.self)
+            for index in receiptOwners[asset.id] ?? [] {
                 guard var container = candidate.transactions[index].attachment,
                       let assetIndex = container.assets.firstIndex(where: { $0.id == asset.id }) else { continue }
                 try requireParent(record, container.id)
@@ -1173,6 +1255,7 @@ enum CloudKitJournalMerger {
                 candidate.transactions[index].attachment = container
             }
         }
+        var deletedTransactions = Set<UUID>(), deletedReceipts = Set<UUID>()
         for record in records where record.operation == "delete" {
             guard let id = UUID(uuidString: record.recordID) else { throw CloudKitSyncError.invalidData("An iCloud deletion has an invalid identity.") }
             switch record.recordType {
@@ -1188,20 +1271,103 @@ enum CloudKitJournalMerger {
             case "source":
                 remove(from: &candidate.sources) { $0.id == id }
                 for index in candidate.transactions.indices where candidate.transactions[index].sourceID == id { candidate.transactions[index].sourceID = nil }
-            case "transaction": remove(from: &candidate.transactions) { $0.id == id }
+            case "transaction": deletedTransactions.insert(id)
             case "transaction_template": remove(from: &candidate.transactionTemplates) { $0.id == id }
-            case "attachment_asset":
-                for index in candidate.transactions.indices
-                where candidate.transactions[index].attachment?.assets.contains(where: { $0.id == id }) == true {
-                    candidate.transactions[index].attachment?.assets.removeAll { $0.id == id }
-                }
+            case "attachment_asset": deletedReceipts.insert(id)
             case "journal_metadata": break
             default: throw CloudKitSyncError.invalidData("An iCloud deletion uses an unsupported schema.")
+            }
+        }
+        if !deletedTransactions.isEmpty { remove(from: &candidate.transactions) { deletedTransactions.contains($0.id) } }
+        if !deletedReceipts.isEmpty {
+            for index in candidate.transactions.indices
+            where candidate.transactions[index].attachment?.assets.contains(where: { deletedReceipts.contains($0.id) }) == true {
+                candidate.transactions[index].attachment?.assets.removeAll { deletedReceipts.contains($0.id) }
             }
         }
         if candidate.selectedLedgerID == nil || !candidate.ledgers.contains(where: { $0.id == candidate.selectedLedgerID }) {
             candidate.selectedLedgerID = candidate.ledgers.first?.id
         }
         return candidate
+    }
+
+    /// Only a deleted account or currency, here or in iCloud, can leave another
+    /// device's entry pointing at nothing.
+    static func mayDropReferences(_ records: [CloudKitSyncRecord], pending: [String: CloudKitSyncRecord]) -> Bool {
+        func isReferenced(_ record: CloudKitSyncRecord) -> Bool {
+            record.operation == "delete" && ["account", "commodity"].contains(record.recordType)
+        }
+        return records.contains(where: isReferenced) || pending.values.contains(where: isReferenced)
+    }
+
+    /// One device can delete an account while another, still offline, uses it.
+    /// Applying both leaves an entry without its account, which validation
+    /// rejects on every later pass, so nothing syncs again. The entry wins: an
+    /// account or currency that something still uses survives its deletion, and
+    /// the store queues it so every device gets it back.
+    static func keepingReferencedRecords(_ merged: JournalData, applying records: [CloudKitSyncRecord], to current: JournalData,
+                                         known: (String) throws -> CloudKitSyncRecord?) throws -> JournalData {
+        var candidate = merged
+        var kept = Set<String>()
+        var restoredAccounts: [Account] = [], restoredCurrencies: [Commodity] = []
+        while true {
+            let missing = missingReferences(in: candidate).filter { !kept.contains($0) }
+            guard !missing.isEmpty else { return candidate }
+            var progressed = false
+            for key in missing {
+                kept.insert(key)
+                if records.contains(where: { $0.key == key && $0.operation == "delete" }) { progressed = true; continue }
+                guard let record = try known(key), record.operation == "upsert", let payload = record.payloadJSON?.data(using: .utf8) else { continue }
+                if record.recordType == "account" { restoredAccounts.append(try JSONDecoder.appDecoder.decode(Account.self, from: payload)) }
+                else { restoredCurrencies.append(try JSONDecoder.appDecoder.decode(Commodity.self, from: payload)) }
+                progressed = true
+            }
+            // Anything else missing is a genuinely incomplete page; validation
+            // reports it as before.
+            guard progressed else { return candidate }
+            // Reapplying without the kept deletions leaves rows in place.
+            candidate = try applying(records.filter { $0.operation != "delete" || !kept.contains($0.key) }, to: current)
+            let accountIDs = Set(candidate.accounts.map(\.id)), currencyIDs = Set(candidate.commodities.map(\.id))
+            candidate.commodities.append(contentsOf: restoredCurrencies.filter { !currencyIDs.contains($0.id) })
+            candidate.accounts.append(contentsOf: restoredAccounts.filter { !accountIDs.contains($0.id) })
+        }
+    }
+
+    /// Keys of accounts and currencies used by a surviving journal's rows but absent from it.
+    private static func missingReferences(in data: JournalData) -> Set<String> {
+        let ledgers = Set(data.ledgers.map(\.id)), accounts = Set(data.accounts.map(\.id)), currencies = Set(data.commodities.map(\.id))
+        var missing = Set<String>()
+        func account(_ id: UUID?) { if let id, !accounts.contains(id) { missing.insert("account:\(id.uuidString)") } }
+        func currency(_ id: UUID?) { if let id, !currencies.contains(id) { missing.insert("commodity:\(id.uuidString)") } }
+        for row in data.accounts where ledgers.contains(row.ledgerID) { account(row.parentID); currency(row.commodityID) }
+        for row in data.transactions where ledgers.contains(row.ledgerID) {
+            for posting in row.postings { account(posting.accountID); currency(posting.commodityID) }
+        }
+        for row in data.transactionTemplates where ledgers.contains(row.ledgerID) {
+            for posting in row.postings { account(posting.accountID) }
+        }
+        return missing
+    }
+
+    /// Accounts and currencies used by the pulled rows, including their groups.
+    static func references(from records: [CloudKitSyncRecord], in data: JournalData) -> Set<String> {
+        let pulled = Set(records.lazy.filter { $0.operation == "upsert" }.map(\.key))
+        let accounts = Dictionary(data.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var keys = Set<String>()
+        func currency(_ id: UUID?) { if let id { keys.insert("commodity:\(id.uuidString)") } }
+        func account(_ id: UUID?) {
+            var next = id
+            while let id = next, keys.insert("account:\(id.uuidString)").inserted {
+                currency(accounts[id]?.commodityID); next = accounts[id]?.parentID
+            }
+        }
+        for row in data.accounts where pulled.contains("account:\(row.id.uuidString)") { account(row.id) }
+        for row in data.transactions where pulled.contains("transaction:\(row.id.uuidString)") {
+            for posting in row.postings { account(posting.accountID); currency(posting.commodityID) }
+        }
+        for row in data.transactionTemplates where pulled.contains("transaction_template:\(row.id.uuidString)") {
+            for posting in row.postings { account(posting.accountID) }
+        }
+        return keys
     }
 }

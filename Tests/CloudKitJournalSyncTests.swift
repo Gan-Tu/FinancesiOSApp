@@ -429,6 +429,249 @@ final class CloudKitJournalSyncTests: XCTestCase {
         XCTAssertNil(first.host.failure)
     }
 
+    /// Two synced devices that share an account and a currency nothing uses yet.
+    private func devicesSharingUnusedRecords() async throws -> (CKJournalFixture, CKJournalFixture, Account, Commodity) {
+        let server = try CKJournalTestServer()
+        let first = try fixture(server: server)
+        let ledger = first.host.data.ledgers[0]
+        let group = first.host.data.accounts[1]
+        let currency = Commodity(ledgerID: ledger.id, symbol: "EUR", name: "Euro")
+        let account = Account(ledgerID: ledger.id, parentID: group.id, commodityID: currency.id, name: "Travel", kind: .expense)
+        first.host.data.commodities.append(currency); first.host.data.accounts.append(account)
+        try first.host.cloudKitFlushLocalChanges()
+        first.enable(); try await settled(first)
+        let second = try fixture(server: server, empty: true)
+        second.enable(); try await settled(second)
+        XCTAssertTrue(second.host.data.accounts.contains { $0.id == account.id })
+        return (first, second, account, currency)
+    }
+    private func purchase(using account: Account, currency: Commodity, in data: JournalData) -> LedgerTransaction {
+        LedgerTransaction(ledgerID: account.ledgerID, date: Date(timeIntervalSince1970: 1_600_100_000), payee: "Offline purchase", note: "", number: "", cleared: true,
+            postings: [Posting(accountID: data.accounts.first { $0.name == "Checking" }!.id, commodityID: currency.id, amount: -5),
+                       Posting(accountID: account.id, commodityID: currency.id, amount: 5, listIndex: 1)])
+    }
+
+    func testAccountDeletedElsewhereSurvivesWhileAnOfflineEntryUsesIt() async throws {
+        let (first, second, account, currency) = try await devicesSharingUnusedRecords()
+        first.host.data.accounts.removeAll { $0.id == account.id }
+        first.host.data.commodities.removeAll { $0.id == currency.id }
+        try first.host.cloudKitFlushLocalChanges()
+        first.coordinator.synchronize(); try await settled(first)
+        XCTAssertEqual(first.server.records["account:\(account.id.uuidString)"]?.operation, "delete")
+        let entry = purchase(using: account, currency: currency, in: second.host.data)
+        second.host.data.transactions.append(entry)
+        try second.host.cloudKitFlushLocalChanges()
+        second.coordinator.synchronize(); try await settled(second)
+        XCTAssertNil(second.host.failure)
+        XCTAssertEqual(second.host.progress.state, .succeeded)
+        XCTAssertTrue(try second.host.sqlite.pendingCloudKitRecords(contextKey: context).isEmpty)
+        XCTAssertEqual(first.server.records["account:\(account.id.uuidString)"]?.operation, "upsert")
+        XCTAssertEqual(first.server.records["commodity:\(currency.id.uuidString)"]?.operation, "upsert")
+        first.coordinator.synchronize(); try await settled(first)
+        XCTAssertNil(first.host.failure)
+        for data in [first.host.data, second.host.data, try XCTUnwrap(first.host.sqlite.loadData()), try XCTUnwrap(second.host.sqlite.loadData())] {
+            XCTAssertEqual(data.transactions.first { $0.id == entry.id }, entry)
+            XCTAssertEqual(data.accounts.first { $0.id == account.id }, account)
+            XCTAssertEqual(data.commodities.first { $0.id == currency.id }, currency)
+        }
+    }
+
+    func testAccountDeletedHereReturnsWhenAnotherDeviceAlreadyUsedIt() async throws {
+        let (first, second, account, currency) = try await devicesSharingUnusedRecords()
+        let entry = purchase(using: account, currency: currency, in: second.host.data)
+        second.host.data.transactions.append(entry)
+        try second.host.cloudKitFlushLocalChanges()
+        second.coordinator.synchronize(); try await settled(second)
+        first.host.data.accounts.removeAll { $0.id == account.id }
+        first.host.data.commodities.removeAll { $0.id == currency.id }
+        try first.host.cloudKitFlushLocalChanges()
+        first.coordinator.synchronize(); try await settled(first)
+        XCTAssertNil(first.host.failure)
+        XCTAssertEqual(first.host.progress.state, .succeeded)
+        XCTAssertEqual(first.server.records["account:\(account.id.uuidString)"]?.operation, "upsert", "The local deletion must not reach iCloud")
+        XCTAssertEqual(first.server.records["commodity:\(currency.id.uuidString)"]?.operation, "upsert")
+        XCTAssertTrue(try first.host.sqlite.pendingCloudKitRecords(contextKey: context).isEmpty)
+        let saved = try XCTUnwrap(first.host.sqlite.loadData())
+        XCTAssertEqual(saved.accounts.first { $0.id == account.id }, account)
+        XCTAssertEqual(saved.commodities.first { $0.id == currency.id }, currency)
+        XCTAssertEqual(saved.transactions.first { $0.id == entry.id }, entry)
+    }
+
+    func testUnusedAccountDeletionStillReachesEveryDevice() async throws {
+        let (first, second, account, currency) = try await devicesSharingUnusedRecords()
+        first.host.data.accounts.removeAll { $0.id == account.id }
+        try first.host.cloudKitFlushLocalChanges()
+        first.coordinator.synchronize(); try await settled(first)
+        second.host.data.transactions[0].note = "Unrelated offline edit"
+        try second.host.cloudKitFlushLocalChanges()
+        second.coordinator.synchronize(); try await settled(second)
+        XCTAssertNil(second.host.failure)
+        XCTAssertFalse(second.host.data.accounts.contains { $0.id == account.id })
+        XCTAssertTrue(second.host.data.commodities.contains { $0.id == currency.id })
+        XCTAssertEqual(first.server.records["account:\(account.id.uuidString)"]?.operation, "delete")
+    }
+
+    func testLargePullMatchesApplyingEachRecordAlone() throws {
+        var data = CKTestData.make(transactionCount: 30)
+        for index in stride(from: 0, to: 30, by: 3) {
+            data.transactions[index].attachment = AttachmentContainer(assets: [AttachmentAsset(originalFilename: "r\(index).txt", storedPath: "Attachments/r\(index).txt", sizeBytes: 1)])
+        }
+        var records: [CloudKitSyncRecord] = []
+        for index in 0..<12 {
+            var row = data.transactions[index]; row.note = "Remote \(index)"
+            records.append(try CKTestData.record(row, type: "transaction", parent: row.ledgerID))
+        }
+        for index in 0..<6 {
+            var row = data.transactions[index]; row.id = UUID(); row.payee = "New \(index)"; row.attachment = nil
+            records.append(try CKTestData.record(row, type: "transaction", parent: row.ledgerID))
+        }
+        for index in [3, 15, 18] {
+            let container = try XCTUnwrap(data.transactions[index].attachment)
+            var asset = container.assets[0]; asset.originalFilename = "Renamed \(index).txt"
+            records.append(try CKTestData.record(asset, type: "attachment_asset", parent: container.id))
+        }
+        for index in [20, 25] {
+            records.append(CloudKitSyncRecord(recordType: "transaction", recordID: data.transactions[index].id.uuidString, operation: "delete"))
+        }
+        records.append(CloudKitSyncRecord(recordType: "attachment_asset", recordID: data.transactions[21].attachment!.assets[0].id.uuidString, operation: "delete"))
+        let batched = try CloudKitJournalMerger.applying(records, to: data)
+        let single = try records.reduce(data) { try CloudKitJournalMerger.applying([$1], to: $0) }
+        XCTAssertEqual(batched.transactions, single.transactions)
+        XCTAssertEqual(batched.transactions.count, 34)
+        XCTAssertEqual(batched.transactions[15].attachment?.assets[0].originalFilename, "Renamed 15.txt")
+        XCTAssertEqual(batched.transactions.first { $0.id == data.transactions[21].id }?.attachment?.assets.count, 0)
+    }
+
+    func testManualSyncAndReconnectSkipOwnBackoffButHonorAServerPause() async throws {
+        let now = CKJournalLocked(Date(timeIntervalSince1970: 1_800_000_000))
+        let fixture = try fixture(now: { now.value })
+        fixture.enable(); try await settled(fixture)
+        func fail(after delay: TimeInterval?) async throws {
+            fixture.network.override = { $0.kind == .account ? .failure(CloudKitSyncError.retryable("Temporarily unavailable", delay)) : nil }
+            fixture.coordinator.synchronize(reportProgress: true)
+            try await settled(fixture)
+            fixture.network.override = nil
+        }
+        func calls() -> Int { fixture.network.calls.count }
+        try await fail(after: nil)
+        var before = calls()
+        fixture.coordinator.synchronize(reportProgress: false); try await settled(fixture)
+        XCTAssertEqual(calls(), before, "Automatic triggers still wait out the backoff")
+        fixture.coordinator.clearLocalBackoff()
+        fixture.coordinator.synchronize(reportProgress: false); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded)
+        try await fail(after: nil)
+        fixture.coordinator.synchronize(reportProgress: true); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded, "Tapping Sync must try again at once")
+        try await fail(after: 120)
+        before = calls()
+        fixture.coordinator.clearLocalBackoff()
+        fixture.coordinator.synchronize(reportProgress: true); try await settled(fixture)
+        XCTAssertEqual(calls(), before, "A pause requested by iCloud is always honored")
+        now.change { $0 = $0.addingTimeInterval(121) }
+        fixture.coordinator.synchronize(reportProgress: true); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded)
+    }
+
+    func testTransientFailureRetriesByItselfOnceItsPauseEnds() async throws {
+        let now = CKJournalLocked(Date(timeIntervalSince1970: 1_800_000_000))
+        let retry = ControlledRefreshDeadline(), delays = CKJournalLocked<[TimeInterval]>([])
+        let fixture = try fixture(now: { now.value }) {
+            $0.automaticTriggersEnabled = true
+            $0.waitForRetry = { delay in delays.change { $0.append(delay) }; try await retry.wait() }
+        }
+        fixture.network.override = { $0.kind == .account ? .failure(CloudKitSyncError.retryable("Temporarily unavailable", nil)) : nil }
+        fixture.enable(); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .failed)
+        try await retry.waitUntilRegistered()
+        XCTAssertEqual(delays.value, [30.5])
+        fixture.network.override = nil
+        now.change { $0 = $0.addingTimeInterval(31) }
+        XCTAssertTrue(retry.fireNext())
+        for _ in 0..<500 where fixture.host.progress.state != .succeeded { try await Task.sleep(for: .milliseconds(10)) }
+        try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded)
+        XCTAssertEqual(delays.value.count, 1)
+    }
+
+    func testLeavingWithUnsentChangesFinishesThemOnABoundedLease() async throws {
+        for expires in [false, true] {
+            let deadline = ControlledRefreshDeadline()
+            let fixture = try fixture(deadline: deadline)
+            fixture.enable(); try await settled(fixture)
+            fixture.host.data.transactions[0].note = "Saved just before leaving"
+            try fixture.host.cloudKitFlushLocalChanges()
+            fixture.network.hold = { $0.kind == .modify }
+            let released = XCTestExpectation(description: "background time returned")
+            XCTAssertTrue(fixture.coordinator.finishBeforeSuspension(hasUnsentChanges: true) { released.fulfill() })
+            XCTAssertTrue(fixture.coordinator.isSyncing)
+            try await deadline.waitUntilRegistered()
+            let upload = try await next(fixture, .modify)
+            if expires { XCTAssertTrue(deadline.fireNext()) }
+            else { fixture.network.hold = nil; fixture.network.reply(upload, try fixture.server.answer(upload)) }
+            let outcome = await XCTWaiter.fulfillment(of: [released], timeout: 5)
+            XCTAssertEqual(outcome, .completed)
+            if expires {
+                XCTAssertTrue(fixture.network.canceledSessions.contains(upload.session))
+                fixture.network.hold = nil
+                fixture.network.reply(upload, .failure(CancellationError()))
+            }
+            try await settled(fixture)
+            XCTAssertEqual(try fixture.host.sqlite.pendingCloudKitRecords(contextKey: context).isEmpty, !expires)
+            XCTAssertFalse(fixture.coordinator.isSyncing)
+        }
+    }
+
+    func testMissingReceiptDoesNotHoldBackOtherChangesAndIsStillReported() async throws {
+        let fixture = try fixture(receipt: true)
+        fixture.enable(); try await settled(fixture)
+        let bytes = Data("new receipt".utf8)
+        let asset = AttachmentAsset(originalFilename: "new.txt", storedPath: "Attachments/new.txt", mimeType: "text/plain", sizeBytes: Int64(bytes.count))
+        let file = fixture.directory.appendingPathComponent(asset.storedPath)
+        try bytes.write(to: file)
+        fixture.host.data.transactions[0].attachment?.assets.append(asset)
+        try fixture.host.cloudKitFlushLocalChanges()
+        try FileManager.default.removeItem(at: file)
+        fixture.host.data.accounts[0].note = "Unrelated change"
+        try fixture.host.cloudKitFlushLocalChanges()
+        fixture.coordinator.synchronize(); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .failed)
+        XCTAssertTrue(fixture.host.failure?.contains("receipt") == true)
+        XCTAssertEqual(try fixture.host.sqlite.pendingCloudKitRecords(contextKey: context).values.map(\.recordID), [asset.id.uuidString])
+        XCTAssertTrue(fixture.server.records["account:\(fixture.host.data.accounts[0].id.uuidString)"]?.payloadJSON?.contains("Unrelated change") == true)
+        try bytes.write(to: file)
+        fixture.coordinator.synchronize(); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded)
+        XCTAssertNotNil(fixture.server.records["attachment_asset:\(asset.id.uuidString)"])
+    }
+
+    func testUploadBatchesStayUnderTheirByteLimitAndSendParentsFirst() async throws {
+        let fixture = try fixture()
+        let size = 9 * 1024 * 1024
+        var assets: [AttachmentAsset] = []
+        for index in 0..<3 {
+            let asset = AttachmentAsset(originalFilename: "\(index).bin", storedPath: "Attachments/\(index).bin", mimeType: "application/octet-stream", sizeBytes: Int64(size))
+            let file = fixture.directory.appendingPathComponent(asset.storedPath)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: UInt8(index), count: size).write(to: file)
+            assets.append(asset)
+        }
+        var entry = fixture.host.data.transactions[0]
+        entry.id = UUID(); entry.attachment = AttachmentContainer(assets: assets)
+        for index in entry.postings.indices { entry.postings[index].id = UUID() }
+        fixture.host.data.transactions.append(entry)
+        try fixture.host.cloudKitFlushLocalChanges()
+        fixture.enable(); try await settled(fixture)
+        XCTAssertEqual(fixture.host.progress.state, .succeeded)
+        let batches = fixture.network.calls.filter { $0.kind == .modify }.map(\.records)
+        XCTAssertEqual(batches.map { $0.filter { $0.recordType == "attachment_asset" }.count }.max(), 1, "Two 9 MB receipts exceed one batch")
+        let order = batches.flatMap { $0 }.map(\.recordType)
+        XCTAssertLessThan(try XCTUnwrap(order.lastIndex(of: "ledger")), try XCTUnwrap(order.firstIndex(of: "account")))
+        XCTAssertLessThan(try XCTUnwrap(order.lastIndex(of: "account")), try XCTUnwrap(order.firstIndex(of: "transaction")))
+        let entryPosition = try XCTUnwrap(batches.flatMap { $0 }.firstIndex { $0.recordID == entry.id.uuidString })
+        XCTAssertLessThan(try XCTUnwrap(order.lastIndex(of: "attachment_asset")), entryPosition)
+    }
+
     func testReviewCollectsAllConflictsAndAppliesMixedBatchWithOneFollowUpPass() async throws {
         let server = try CKJournalTestServer()
         let first = try fixture(server: server, transactionCount: 2)
@@ -1092,8 +1335,8 @@ final class CloudKitJournalSyncTests: XCTestCase {
         try await settled(fixture)
     }
 
-    private func fixture(server: CKJournalTestServer? = nil, empty: Bool = false, controlled: Bool = false, transactionCount: Int = 1, legacyAccepted: Bool = false, receipt: Bool = false, deadline: ControlledRefreshDeadline? = nil, database: ControlledDatabaseOperation? = nil, now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_800_000_000) }) throws -> CKJournalFixture {
-        let fixture = try CKJournalFixture(server: server ?? CKJournalTestServer(), empty: empty, controlled: controlled, transactionCount: transactionCount, legacyAccepted: legacyAccepted, receipt: receipt, deadline: deadline, database: database, now: now)
+    private func fixture(server: CKJournalTestServer? = nil, empty: Bool = false, controlled: Bool = false, transactionCount: Int = 1, legacyAccepted: Bool = false, receipt: Bool = false, deadline: ControlledRefreshDeadline? = nil, database: ControlledDatabaseOperation? = nil, now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_800_000_000) }, configure: (inout CloudKitSyncDependencies) -> Void = { _ in }) throws -> CKJournalFixture {
+        let fixture = try CKJournalFixture(server: server ?? CKJournalTestServer(), empty: empty, controlled: controlled, transactionCount: transactionCount, legacyAccepted: legacyAccepted, receipt: receipt, deadline: deadline, database: database, now: now, configure: configure)
         addTeardownBlock { await fixture.close() }
         return fixture
     }
@@ -1137,7 +1380,7 @@ private final class CKJournalFixture {
     let coordinator: CloudKitJournalSyncCoordinator
     private let deadline: ControlledRefreshDeadline?
     private let database: ControlledDatabaseOperation?
-    init(server: CKJournalTestServer, empty: Bool, controlled: Bool, transactionCount: Int, legacyAccepted: Bool, receipt: Bool, deadline: ControlledRefreshDeadline?, database: ControlledDatabaseOperation?, now: @escaping @Sendable () -> Date) throws {
+    init(server: CKJournalTestServer, empty: Bool, controlled: Bool, transactionCount: Int, legacyAccepted: Bool, receipt: Bool, deadline: ControlledRefreshDeadline?, database: ControlledDatabaseOperation?, now: @escaping @Sendable () -> Date, configure: (inout CloudKitSyncDependencies) -> Void) throws {
         self.deadline = deadline
         self.database = database
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("CloudKitJournalTests-\(UUID().uuidString)")
@@ -1158,6 +1401,7 @@ private final class CKJournalFixture {
         var dependencies = CloudKitSyncDependencies(configuration: { CloudKitSyncConfiguration() }, makeClient: { _ in network.makeClient() }, automaticTriggersEnabled: false, now: now)
         if let deadline { dependencies.backgroundRefreshDeadline = { try await deadline.wait() } }
         if let database { dependencies.beforeDatabaseOperation = { database.enterIfArmed() } }
+        configure(&dependencies)
         coordinator = CloudKitJournalSyncCoordinator(host: host, dependencies: dependencies)
     }
     func enable() { host.data.syncEnabled = true; coordinator.synchronize() }

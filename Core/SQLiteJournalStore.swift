@@ -498,6 +498,7 @@ struct CloudKitSyncConflict: Identifiable, Equatable, Sendable {
 
 final class SQLiteJournalStore: @unchecked Sendable {
     static let currentSchemaVersion = 2
+    static let maximumUploadBatchBytes: Int64 = 15 * 1024 * 1024
     private static let accessLock = NSRecursiveLock()
     /// Stored path decoded from each completed receipt claim's JSON text.
     /// Read and written only while `accessLock` is held.
@@ -1376,7 +1377,7 @@ final class SQLiteJournalStore: @unchecked Sendable {
             guard prepared == 0 else { return false }
             let pendingKeys = Set(try readCloudKitOutbox(database: database).map(\.key))
             let known = try readKnownCloudKitRecords(contextKey: contextKey, database: database)
-            for base in try currentCloudKitRecords(database: database) where !pendingKeys.contains(base.key) {
+            for base in try currentCloudKitRecords(database: database).sorted(by: Self.uploadsBefore) where !pendingKeys.contains(base.key) {
                 let record = try decorateCloudKitRecord(base, contextKey: contextKey, database: database)
                 if let remote = known[record.key], cloudKitValuesMatch(record, remote) { continue }
                 try enqueueCloudKitRecord(record, database: database)
@@ -1438,14 +1439,24 @@ final class SQLiteJournalStore: @unchecked Sendable {
     func claimCloudKitChanges(contextKey: String, limit: Int = 50) throws -> [CloudKitSyncRecord] {
         try withCloudKitDatabase(contextKey: contextKey) { database in
             var result: [CloudKitSyncRecord] = []
+            var receiptBytes: Int64 = 0
+            var unreadableReceipt: SQLiteJournalStoreError?
             for base in try readClaimableCloudKitOutbox(contextKey: contextKey, limit: limit, database: database) {
                 var record = try decorateCloudKitRecord(base, contextKey: contextKey, database: database)
                 record.systemFields = try readKnownCloudKitRecord(forKey: record.key, contextKey: contextKey, database: database)?.systemFields
                 if record.recordType == "attachment_asset", record.operation == "upsert" {
                     guard let url = record.assetFileURL, FileManager.default.fileExists(atPath: url.path),
                           validCloudKitSHA(record.assetSHA256) else {
-                        throw cloudKitError("A pending receipt is missing or has no verified checksum. Local changes are preserved.")
+                        // One unreadable receipt must not hold back every other
+                        // edit. It stays queued and is reported once nothing
+                        // else is left to send.
+                        unreadableReceipt = cloudKitError("A pending receipt is missing or has no verified checksum. Local changes are preserved.")
+                        continue
                     }
+                    // A batch has one time limit, so it must fit a slow link.
+                    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    if !result.isEmpty, receiptBytes + size > Self.maximumUploadBatchBytes { break }
+                    receiptBytes += size
                     try executePrepared("INSERT OR IGNORE INTO cloudkit_receipt_claims(context_key, client_change_id, record_json) VALUES (?, ?, ?)", database) {
                         try bind(contextKey, to: $0, at: 1, database)
                         try bind(record.clientChangeID, to: $0, at: 2, database)
@@ -1457,6 +1468,7 @@ final class SQLiteJournalStore: @unchecked Sendable {
                 }
                 result.append(record)
             }
+            if result.isEmpty, let unreadableReceipt { throw unreadableReceipt }
             return result
         }
     }
@@ -1477,7 +1489,19 @@ final class SQLiteJournalStore: @unchecked Sendable {
             }
             try reconcilePendingTransactions(records, pending: pending, known: knownBeforePull, candidate: data,
                                                  contextKey: contextKey, database: database)
-            try guardCloudKitCandidate(data, contextKey: contextKey, ignoringClientIDs: placeholders, database: database)
+            // A pulled row that uses an account or currency deleted only here
+            // brings it back; its queued deletion must not reach iCloud.
+            var revoked = Set<String>()
+            let deletions = pending.filter { $0.value.last?.operation == "delete" && ["account", "commodity"].contains($0.value[0].recordType) }
+            if !deletions.isEmpty {
+                let live = Set(data.accounts.map { "account:\($0.id.uuidString)" } + data.commodities.map { "commodity:\($0.id.uuidString)" })
+                let referenced = CloudKitJournalMerger.references(from: records, in: data)
+                for (key, versions) in deletions where live.contains(key) && referenced.contains(key) {
+                    revoked.formUnion(versions.compactMap(\.clientChangeID))
+                }
+            }
+            try guardCloudKitCandidate(data, contextKey: contextKey, ignoringClientIDs: placeholders.union(revoked), database: database)
+            var observedDeletions: [String] = []
             for record in records {
                 try validateCloudKitRecord(record)
                 // The coordinator filters historical bases. An exact already
@@ -1507,13 +1531,23 @@ final class SQLiteJournalStore: @unchecked Sendable {
                     try acceptCloudKitMutation(local: local, remote: record, contextKey: contextKey, database: database)
                 }
                 try writeKnownCloudKitRecord(record, contextKey: contextKey, database: database)
+                if record.operation == "delete", pending[record.key] == nil, ["account", "commodity"].contains(record.recordType) {
+                    observedDeletions.append(record.key)
+                }
             }
-            for id in placeholders {
+            for id in placeholders.union(revoked) {
                 // Only an empty device's exact default placeholder is retired.
                 // It is not a fabricated server acknowledgement.
                 try executePrepared("UPDATE sync_outbox SET state = 'superseded' WHERE client_change_id = ? AND state IN ('pending', 'in_flight')", database) { try bind(id, to: $0, at: 1, database) }
             }
             try persistCloudKitDomain(data, previous: previous, records: records, database: database)
+            // The merge keeps a row iCloud deleted only while something uses it.
+            // Send it back so the other devices can read those entries.
+            for envelope in try syncEnvelopes(for: data, limitedTo: Set(observedDeletions)) {
+                try enqueueCloudKitRecord(CloudKitSyncRecord(recordType: envelope.type, recordID: envelope.id.uuidString,
+                    parentRecordID: envelope.parentID?.uuidString, contentHash: envelope.hash,
+                    payloadJSON: String(decoding: envelope.payload, as: UTF8.self)), database: database)
+            }
             for record in records { try markCloudKitReceiptStored(record, database: database) }
             try bindCloudKitToken(changeToken, contextKey: contextKey, database: database)
             if let receiptInstallationID { try markReceiptInstallationCommitted(receiptInstallationID, database: database) }
@@ -1941,6 +1975,26 @@ final class SQLiteJournalStore: @unchecked Sendable {
             }, map: { columnText($0, 0) }).first ?? nil
         }
         return record
+    }
+
+    private static func uploadRank(_ type: String) -> Int {
+        ["ledger", "commodity", "account", "source", "journal_metadata", "attachment_asset", "transaction", "transaction_template"].firstIndex(of: type) ?? 8
+    }
+
+    private static func uploadsBefore(_ lhs: CloudKitSyncRecord, _ rhs: CloudKitSyncRecord) -> Bool {
+        func order(_ record: CloudKitSyncRecord) -> (Int, Int, String) {
+            let isNested = record.recordType == "account" && record.payloadJSON?.contains("\"parentID\"") == true
+            return (uploadRank(record.recordType), isNested ? 1 : 0, record.recordID)
+        }
+        return order(lhs) < order(rhs)
+    }
+
+    private static func uploadsBefore(_ lhs: SyncEnvelope, _ rhs: SyncEnvelope) -> Bool {
+        func order(_ value: SyncEnvelope) -> (Int, Int) {
+            (uploadRank(value.type), value.type == "account" && value.payload.range(of: Data("\"parentID\"".utf8)) != nil ? 1 : 0)
+        }
+        let left = order(lhs), right = order(rhs)
+        return left == right ? lhs.id.canonicallyPrecedes(rhs.id) : left < right
     }
 
     private func enqueueCloudKitRecord(_ record: CloudKitSyncRecord, database: OpaquePointer) throws {
@@ -3379,7 +3433,11 @@ final class SQLiteJournalStore: @unchecked Sendable {
         database: OpaquePointer
     ) throws {
         let current = Dictionary(uniqueKeysWithValues: envelopes.map { (syncKey(type: $0.type, id: $0.id), $0) })
-        for (key, envelope) in current where previousRows[key] != envelope.hash {
+        // Queue what others refer to first: a device that syncs midway through
+        // a long upload must be able to read what has already arrived.
+        for envelope in current.values.sorted(by: Self.uploadsBefore) {
+            let key = syncKey(type: envelope.type, id: envelope.id)
+            guard previousRows[key] != envelope.hash else { continue }
             let payloadJSON = String(decoding: envelope.payload, as: UTF8.self)
             if let pendingID = pendingClientChangeIDs[key] {
                 try executePrepared(

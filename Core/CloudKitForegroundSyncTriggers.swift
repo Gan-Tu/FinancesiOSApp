@@ -29,14 +29,17 @@ struct CloudKitForegroundSyncTriggerDependencies: Sendable {
 @MainActor
 final class CloudKitForegroundSyncTriggers {
     private let dependencies: CloudKitForegroundSyncTriggerDependencies
+    private let onReconnect: @MainActor () -> Void
     private let onTrigger: @MainActor () -> Void
     private var generation: UUID?
     private var lastAvailability: Bool?
     private var monitor: (any CloudKitForegroundNetworkMonitoring)?
     private var fallbackTask: Task<Void, Never>?
 
-    init(dependencies: CloudKitForegroundSyncTriggerDependencies = .live, onTrigger: @escaping @MainActor () -> Void) {
+    init(dependencies: CloudKitForegroundSyncTriggerDependencies = .live, onReconnect: @escaping @MainActor () -> Void = {},
+         onTrigger: @escaping @MainActor () -> Void) {
         self.dependencies = dependencies
+        self.onReconnect = onReconnect
         self.onTrigger = onTrigger
     }
 
@@ -83,6 +86,7 @@ final class CloudKitForegroundSyncTriggers {
         guard generation == current else { return }
         let previous = lastAvailability
         lastAvailability = available
+        if available && previous == false { onReconnect() }
         if available && previous != true { onTrigger() }
     }
 
