@@ -155,9 +155,69 @@ final class RecurringJournalEditorTests: XCTestCase {
         let f = Fixture(); let original = try f.series(count: 4)
         var edit = f.rows(original)[0]; edit.recurrenceRule = nil
         XCTAssertThrowsError(try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, calendar: f.calendar))
-        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, calendar: f.calendar)
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 1, 1), calendar: f.calendar)
         XCTAssertEqual(changed.transactions, [edit])
         XCTAssertNil(changed.transactions[0].recurrenceRule)
+    }
+
+    func testScheduleChangeKeepsElapsedEntriesAndCountsThemTowardTheLimit() throws {
+        let f = Fixture(); let original = try f.series(count: 6)
+        let rows = f.rows(original)
+        var edit = rows[0]
+        edit.recurrenceRule?.frequency = .weekly; edit.recurrenceRule?.intervalValue = 2; edit.payee = "New terms"
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 15), calendar: f.calendar)
+        let result = f.rows(changed)
+        // Elapsed two-week slots are not backfilled into the past.
+        XCTAssertEqual(result.map(\.date), [f.day(2026, 1, 10), f.day(2026, 2, 10), f.day(2026, 3, 10), f.day(2026, 3, 21), f.day(2026, 4, 4), f.day(2026, 4, 18)])
+        XCTAssertEqual(result.map(\.payee), ["New terms", "Base", "Base", "New terms", "New terms", "New terms"])
+        XCTAssertEqual(result[1].postings, rows[1].postings)
+        XCTAssertTrue(RecurringJournalEditor.mixedRuleIDs(in: changed.transactions).isEmpty)
+        let extended = RecurringJournalEditor.materialized(try roundTrip(changed), referenceDate: f.day(2033, 1, 1), calendar: f.calendar)
+        XCTAssertEqual(f.rows(extended).map(\.id), result.map(\.id))
+    }
+
+    func testOpenEndedScheduleChangeDoesNotRepeatTodayOrFillThePast() throws {
+        let f = Fixture(); let original = try f.series(count: 6)
+        let rows = f.rows(original)
+        var edit = rows[0]
+        edit.recurrenceRule?.occurrenceCount = nil; edit.recurrenceRule?.frequency = .daily
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 10), calendar: f.calendar)
+        XCTAssertEqual(f.rows(changed).prefix(5).map(\.date), [f.day(2026, 1, 10), f.day(2026, 2, 10), f.day(2026, 3, 10), f.day(2026, 3, 11), f.day(2026, 3, 12)])
+        XCTAssertEqual(f.rows(changed)[2].id, rows[2].id)
+    }
+
+    func testLimitChangeCountsDeletedPastEntriesAndKeepsTheRest() throws {
+        let f = Fixture(); var original = try f.series(count: 6)
+        let rows = f.rows(original)
+        original.transactions.removeAll { $0.id == rows[1].id }
+        var edit = rows[0]; edit.recurrenceRule?.occurrenceCount = 5
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 15), calendar: f.calendar, deletedIDs: [rows[1].id])
+        XCTAssertEqual(f.rows(changed).map(\.date), [f.day(2026, 1, 10), f.day(2026, 3, 10), f.day(2026, 4, 10), f.day(2026, 5, 10)])
+    }
+
+    func testStoppingScheduleKeepsElapsedEntriesWithoutARepeat() throws {
+        let f = Fixture(); let original = try f.series(count: 6)
+        let rows = f.rows(original)
+        var edit = rows[0]; edit.recurrenceRule = nil
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 10), calendar: f.calendar)
+        XCTAssertEqual(Set(changed.transactions.map(\.id)), Set(rows.prefix(3).map(\.id)))
+        XCTAssertTrue(changed.transactions.allSatisfy { $0.recurrenceRule == nil })
+        var moved = rows[0]; moved.date = rows[1].date
+        XCTAssertThrowsError(try RecurringJournalEditor.apply(moved, replacing: moved.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 10), calendar: f.calendar))
+    }
+
+    func testScheduleChangeOnMixedRulesKeepsElapsedEntriesUnderOneRule() throws {
+        let f = Fixture(); var original = try f.series(count: 6)
+        let rows = f.rows(original)
+        for index in original.transactions.indices where original.transactions[index].id == rows[1].id || original.transactions[index].id == rows[4].id {
+            original.transactions[index].recurrenceRule?.intervalValue = 3
+        }
+        XCTAssertFalse(RecurringJournalEditor.mixedRuleIDs(in: original.transactions).isEmpty)
+        var edit = rows[0]; edit.recurrenceRule?.frequency = .weekly; edit.recurrenceRule?.intervalValue = 2
+        let changed = try RecurringJournalEditor.apply(edit, replacing: edit.id, in: original, scope: .future, referenceDate: f.day(2026, 3, 15), calendar: f.calendar)
+        XCTAssertEqual(f.rows(changed).prefix(3).map(\.id), rows.prefix(3).map(\.id))
+        XCTAssertEqual(f.rows(changed).count, 6)
+        XCTAssertTrue(RecurringJournalEditor.mixedRuleIDs(in: changed.transactions).isEmpty)
     }
 
     func testDeletedGeneratedSlotCountsTowardFiniteLimitAfterReload() throws {

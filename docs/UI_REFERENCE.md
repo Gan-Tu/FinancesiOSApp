@@ -14,7 +14,7 @@ The supplied 100-second recording was inspected throughout at eight-second inter
 
 The app uses compact grouped forms and plain navigation chrome to match the recording. The iOS 26 build enables Apple’s UI compatibility mode; form geometry is controlled directly rather than relying on changing system row padding. Apple ignores that compatibility flag when linking against the iOS 27 SDK, so navigation chrome must be reviewed when upgrading the pinned Xcode toolchain. iPad uses the same navigation and forms at its available size. It intentionally does not implement the Mac command palette.
 
-Both companions support deleting only the selected recurring entry, including the first, or deleting that entry and all future occurrences. A retained schedule anchor preserves month-end cadence and occurrence counts after the first entry is removed. Imported custom recurrence rules are preserved; new schedules use daily/weekly/monthly/yearly frequencies with configurable intervals, workdays and endings.
+Both companions support deleting only the selected recurring entry, including the first, or deleting that entry and all future occurrences. A retained schedule anchor preserves month-end cadence and occurrence counts after the first entry is removed. Changing the first entry’s date or Repeat settings keeps the other entries through today and replaces only upcoming ones. Imported custom recurrence rules are preserved; new schedules use daily/weekly/monthly/yearly frequencies with configurable intervals, workdays and endings.
 
 Receipt scanning captures document pages; it does not infer a transaction amount/payee with OCR. No analytics, third-party account connection, or third-party original Finances CloudKit access is added.
 

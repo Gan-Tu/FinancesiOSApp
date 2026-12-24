@@ -27,6 +27,52 @@ extension RecurringJournalEditor {
         return date
     }
 
+    /// The other entries of a series dated today or earlier. A schedule change
+    /// keeps them as recorded and rebuilds only what is still upcoming.
+    static func elapsedOccurrences(of ruleID: UUID, besides editedID: UUID, in rows: [LedgerTransaction],
+                                   referenceDate: Date, calendar: Calendar) -> [LedgerTransaction] {
+        let today = calendar.startOfDay(for: referenceDate)
+        return rows.filter {
+            $0.id != editedID && $0.recurrenceRule?.id == ruleID && calendar.startOfDay(for: $0.date) <= today
+        }
+    }
+
+    /// Starts a changed schedule after today. Elapsed slots of the new schedule
+    /// are never filled in; the kept entries, and past ones the person deleted,
+    /// count toward a finite number of occurrences.
+    static func rescheduledContinuation(rule: RecurrenceRule, anchorDate: Date, kept: [LedgerTransaction],
+                                        referenceDate: Date, calendar: Calendar, deletedIDs: Set<UUID>) -> RecurrenceContinuation {
+        var state = RecurrenceContinuation(anchorDate: anchorDate, calendar: calendar)
+        let today = calendar.startOfDay(for: referenceDate)
+        let anchorDay = calendar.startOfDay(for: anchorDate)
+        let keptDays = Set(kept.map { calendar.startOfDay(for: $0.date) })
+        // The original first entry was deleted when the series starts earlier.
+        var deleted = keptDays.min().map { anchorDay < $0 } == true ? 1 : 0
+        if rule.occurrenceCount == nil {
+            // Only a finite schedule needs to look at every elapsed slot.
+            let component: Calendar.Component = switch rule.frequency {
+            case .weekly: .weekOfYear
+            case .monthly: .month
+            case .yearly: .year
+            case .daily, .never, .custom: .day
+            }
+            let elapsed = calendar.dateComponents([component], from: anchorDate, to: today).value(for: component) ?? 0
+            state.nextOccurrenceIndex = max(1, elapsed / max(rule.intervalValue, 1) - 2)
+        }
+        while state.nextOccurrenceIndex < 1_000_000,
+              let date = scheduledDate(index: state.nextOccurrenceIndex, rule: rule, anchor: anchorDate, calendar: calendar) {
+            let day = calendar.startOfDay(for: date)
+            guard day < today || (day == today && keptDays.contains(day)) else { break }
+            if day > state.lastScheduledDay {
+                if !keptDays.contains(day), deletedIDs.contains(occurrenceID(ruleID: rule.id, day: day)) { deleted += 1 }
+                state.lastScheduledDay = day
+            }
+            state.nextOccurrenceIndex += 1
+        }
+        state.consumedOccurrences = max(1, keptDays.count + deleted)
+        return state
+    }
+
     /// Compatibility for older backups: preserve the covered range, and resolve
     /// native moved/deleted identities before assigning that range a cursor.
     static func inferredContinuation(rule: RecurrenceRule, rows: [LedgerTransaction],

@@ -48,6 +48,8 @@ On September 6, 2026, the installed Mac TestFlight build 86 was independently ch
 
 Both clients now preserve the original schedule anchor inside recurrence template-history JSON when the first occurrence is deleted. This requires the matching Mac change, commits `847ecaa` and `54e63a9`, delivered through its existing TestFlight pipeline as build **88**. Older Mac versions may discard the optional metadata during edits. Use the updated Mac companion when testing first-occurrence deletion across devices. No CloudKit schema-field migration is required.
 
+Both clients also keep recorded history when a schedule changes (Mac commit `4153e6e`). **Update Repeating Schedule** keeps the series’ other entries through today as recorded and regenerates only upcoming occurrences. Elapsed dates of the new schedule are not filled in, and kept entries count toward a finite number of occurrences. Setting Repeat to Never keeps those past entries as ordinary transactions. Moving the first entry onto a kept entry’s day is refused. Earlier versions deleted every other entry in the series, and those deletions synced to other devices, so update both clients before changing a schedule.
+
 ## Review conflicting versions together
 
 Open **Review Conflicts** from iCloud Sync. Each item shows the fields that differ between This Device and iCloud; **Show all fields** reveals the complete stored values. Changed values are bold, and deletion, recurrence, split, and receipt-content differences are included.

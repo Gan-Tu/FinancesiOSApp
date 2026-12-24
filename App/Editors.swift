@@ -410,7 +410,7 @@ struct TransactionEditorView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(recurrencePolicy.requiresScheduleConfirmation
-                ? "Changing the first entry's date or Repeat settings updates the repeating series and regenerates later occurrences."
+                ? "Other entries through today stay as they are. Upcoming entries are replaced to match the new schedule."
                 : "Choose whether to update only this entry or this entry and later entries in the same series. Other occurrence dates, receipts, and cleared status remain unchanged.")
         }
         .alert("Couldn’t Save Transaction", isPresented: Binding(get: { store.validationError != nil }, set: { if !$0 { store.validationError = nil } })) {

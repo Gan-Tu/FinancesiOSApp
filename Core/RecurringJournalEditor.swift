@@ -137,6 +137,13 @@ enum RecurringJournalEditor {
         let scheduleChanged = previous.map { old in
             old.date != edited.date || !scheduleMatches(canonicalRule, edited.recurrenceRule)
         } ?? false
+        // Entries through today are history: a schedule change never rewrites them.
+        let history = oldRule.map { rule in
+            isAnchor && scheduleChanged
+                ? elapsedOccurrences(of: rule.id, besides: edited.id, in: journal.transactions, referenceDate: referenceDate, calendar: calendar)
+                : []
+        } ?? []
+        let historyIDs = Set(history.map(\.id))
         if let oldRule {
             guard edited.recurrenceRule == nil || edited.recurrenceRule?.id == oldRule.id else {
                 throw ValidationError(message: "An existing occurrence must keep its repeating series.")
@@ -149,6 +156,9 @@ enum RecurringJournalEditor {
             }
             if isAnchor && scheduleChanged && canonicalRule?.frequency == .custom && edited.recurrenceRule?.frequency == .custom {
                 throw ValidationError(message: "Choose a daily, weekly, monthly, or yearly schedule before changing this imported custom pattern.")
+            }
+            if edited.date != previous?.date, history.contains(where: { calendar.isDate($0.date, inSameDayAs: edited.date) }) {
+                throw ValidationError(message: "Another occurrence already uses this date. Choose a different day.")
             }
             if !isAnchor {
                 edited.recurrenceRule = canonicalRule
@@ -176,8 +186,9 @@ enum RecurringJournalEditor {
             return result
         }
         if var rule = edited.recurrenceRule {
+            // Imported entries can share a day; kept ones still must not be merged.
             rule.preservesImportedMaterializations = oldRule == nil || (isAnchor && scheduleChanged)
-                ? false : canonicalRule?.preservesImportedMaterializations
+                ? history.contains { journal.preservesRecurringMaterializations(for: $0) } : canonicalRule?.preservesImportedMaterializations
             rule.intervalValue = max(rule.intervalValue, 1)
             if let count = rule.occurrenceCount, count < 1,
                oldRule == nil || canonicalRule?.occurrenceCount != count {
@@ -187,22 +198,25 @@ enum RecurringJournalEditor {
                calendar.startOfDay(for: end) < calendar.startOfDay(for: edited.date) {
                 throw ValidationError(message: "The repeating end date cannot precede its first entry.")
             }
-            var history = canonicalRule?.templateHistory ?? RecurrenceTemplateHistory(
+            var templates = canonicalRule?.templateHistory ?? RecurrenceTemplateHistory(
                 baseTemplate: RecurrenceTransactionTemplate(transaction: originalAnchor ?? edited)
             )
             let cadenceChanged = canonicalRule?.frequency != rule.frequency ||
                 canonicalRule?.intervalValue != rule.intervalValue || canonicalRule?.onWorkdays != rule.onWorkdays
             if oldRule == nil || (isAnchor && (previous?.date != edited.date || cadenceChanged)) {
-                history.scheduleAnchorDate = edited.date
+                templates.scheduleAnchorDate = edited.date
             }
             if scope == .future, let previous {
                 let oldDay = calendar.startOfDay(for: previous.date)
                 let cutoff = isAnchor ? min(oldDay, calendar.startOfDay(for: edited.date)) : oldDay
-                history.replaceFutureTemplate(RecurrenceTransactionTemplate(transaction: edited), from: cutoff)
+                templates.replaceFutureTemplate(RecurrenceTransactionTemplate(transaction: edited), from: cutoff)
             }
-            rule.templateHistory = history
-            if oldRule == nil || (isAnchor && scheduleChanged) {
-                rule.continuation = RecurrenceContinuation(anchorDate: history.scheduleAnchorDate ?? edited.date, calendar: calendar)
+            rule.templateHistory = templates
+            if oldRule == nil {
+                rule.continuation = RecurrenceContinuation(anchorDate: templates.scheduleAnchorDate ?? edited.date, calendar: calendar)
+            } else if isAnchor && scheduleChanged {
+                rule.continuation = rescheduledContinuation(rule: rule, anchorDate: templates.scheduleAnchorDate ?? edited.date,
+                    kept: history + [edited], referenceDate: referenceDate, calendar: calendar, deletedIDs: deletedIDs)
             } else {
                 rule.continuation = canonicalRule?.continuation ?? inferredContinuation(rule: rule,
                     rows: journal.transactions.filter { $0.recurrenceRule?.id == rule.id }, referenceDate: referenceDate,
@@ -221,12 +235,19 @@ enum RecurringJournalEditor {
         } else { result.transactions.append(edited) }
 
         if isAnchor, oldRule != nil, edited.recurrenceRule == nil || scheduleChanged {
-            result.transactions.removeAll { $0.id != edited.id && $0.recurrenceRule?.id == oldRule?.id }
+            result.transactions.removeAll { $0.id != edited.id && $0.recurrenceRule?.id == oldRule?.id && !historyIDs.contains($0.id) }
+            if edited.recurrenceRule == nil {
+                // The series has ended; what it already recorded stays.
+                for index in result.transactions.indices where historyIDs.contains(result.transactions[index].id) {
+                    result.transactions[index].recurrenceRule = nil
+                }
+            }
         }
         if scope == .future, let previous, let rule = edited.recurrenceRule {
             let oldDay = calendar.startOfDay(for: previous.date)
             let cutoff = isAnchor ? min(oldDay, calendar.startOfDay(for: edited.date)) : oldDay
             for index in result.transactions.indices where result.transactions[index].id != edited.id &&
+                !historyIDs.contains(result.transactions[index].id) &&
                 result.transactions[index].recurrenceRule?.id == rule.id &&
                 calendar.startOfDay(for: result.transactions[index].date) >= cutoff {
                 // Dates, receipt identity, cleared status and import identifiers

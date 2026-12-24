@@ -45,6 +45,37 @@ final class AsyncRecurrencePersistenceTests: XCTestCase {
         XCTAssertEqual(rows(projected), rows(disk), "An occurrence override cannot extend a completed finite schedule")
     }
 
+    /// Every fixture entry is already in the past, so none may be deleted.
+    func testAsyncScheduleChangeAndStopReloadEveryPastOccurrence() async throws {
+        let f = try fixture(count: 5)
+        let original = rows(f.initial)
+        var draft = f.store.draft(for: original[0])
+        draft.payee = "New terms"
+        draft.repeatFrequency = .weekly
+        draft.repeatOccurrenceCount = 8
+        let rescheduled = await f.store.saveTransactionAndFlushAsync(draft, scope: .future)
+        XCTAssertTrue(rescheduled)
+        var disk = try reload(f)
+        XCTAssertEqual(rows(disk), rows(f.store.data))
+        XCTAssertEqual(rows(disk).count, 8)
+        XCTAssertEqual(rows(disk).prefix(5).map(\.id), original.map(\.id))
+        for (kept, old) in zip(rows(disk).prefix(5), original).dropFirst() {
+            var expected = old; expected.recurrenceRule = kept.recurrenceRule
+            XCTAssertEqual(kept, expected)
+        }
+        XCTAssertTrue(rows(disk).dropFirst(5).allSatisfy { $0.date > f.calendar.startOfDay(for: Date()) && $0.payee == "New terms" })
+        XCTAssertTrue(RecurringJournalEditor.mixedRuleIDs(in: disk.transactions).isEmpty)
+
+        draft = f.store.draft(for: try XCTUnwrap(f.store.transaction(original[0].id)))
+        draft.repeatFrequency = .never
+        let stopped = await f.store.saveTransactionAndFlushAsync(draft, scope: .future)
+        XCTAssertTrue(stopped)
+        disk = try reload(f)
+        XCTAssertEqual(rows(disk).map(\.id), original.map(\.id))
+        XCTAssertTrue(disk.transactions.allSatisfy { $0.recurrenceRule == nil })
+        XCTAssertEqual(rows(disk).map(\.cleared), original.map(\.cleared))
+    }
+
     func testAsyncFutureEditReloadsBoundaryHistoryAndPreservesEarlierAmountsAndDates() async throws {
         let f = try fixture(count: 6)
         let original = rows(f.initial)
