@@ -484,6 +484,17 @@ private final class ReceiptSessionObservers {
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
+    func backupRequest<T: Decodable & Sendable>(_ body: [String: Any]?) async throws -> T {
+        let endpoint = "https://finances.tugan.app"
+        _ = try await renewSession(endpoint: endpoint)
+        if !authenticated || credential?.cloudKitUserID == nil {
+            guard try await connectCloudKit(endpoint: endpoint) else { throw URLError(.userAuthenticationRequired) }
+        }
+        guard authenticated, credential?.cloudKitUserID != nil else { throw URLError(.userAuthenticationRequired) }
+        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await perform(request("backups", endpoint: endpoint, method: body == nil ? "GET" : "POST", data: data))
+    }
+
     func prepareSignIn(endpoint: String) async {
         nonce = ""
         error = ""

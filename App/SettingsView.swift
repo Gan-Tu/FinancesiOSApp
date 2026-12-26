@@ -1,3 +1,5 @@
+import CryptoKit
+import ZIPFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -492,8 +494,18 @@ struct BackupSettingsView: View {
     @State private var pendingImport: URL?
     @State private var sharing: SharedBackupFile?
 
+    @State private var showHistory = false
+
     var body: some View {
         Form {
+            Section {
+                Button { showHistory = true } label: {
+                    Label("Scheduled Backups", systemImage: "clock.arrow.circlepath")
+                }.disabled(backup.isRunning)
+            }
+            .sheet(isPresented: $showHistory) {
+                ScrollView { ScheduledBackupsView().environmentObject(store) }
+            }
             Section {
                 Button { backup.export(using: store) } label: {
                     Label("Export Backup", systemImage: "square.and.arrow.up")
@@ -840,5 +852,194 @@ private struct SuggestionsSettingsView: View {
         }
         .navigationTitle("Suggestions")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ScheduledBackupsView: View {
+    @EnvironmentObject private var store: MobileLedgerStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var sharing: SharedBackupFile?
+    @State private var history: History?
+    @State private var message = ""
+    @State private var busy = false
+    @State private var task: Task<Void, Never>?
+
+    struct Snapshot: Decodable, Identifiable, Sendable {
+        let id, createdAt, manifestHash: String
+        let receipts, transactions: Int
+        let bytes: Int64
+    }
+    struct History: Decodable, Sendable {
+        let items: [Snapshot]
+        let next, status: String
+    }
+    struct Links: Decodable, Sendable { let links: [String: URL] }
+    struct Started: Decodable, Sendable { let ok: Bool }
+    struct Manifest: Decodable, Sendable {
+        struct Asset: Decodable, Sendable {
+            let id: UUID
+            let sha256: String
+            let size: Int
+        }
+        let id, journalHash, paymentsHash: String
+        let assets: [Asset]
+    }
+
+    private func date(_ value: String) -> String {
+        let parser = ISO8601DateFormatter()
+        if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
+        return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Scheduled backups").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            if let history {
+                Text("Next backup · \(date(history.next))").font(.subheadline)
+                Text("Fridays at 10 PM Pacific. Up to five backups for one month.").font(.caption).foregroundStyle(.secondary)
+                if history.status == "failed" { Text("Last backup failed. Check your iCloud connection.").foregroundStyle(.red) }
+                if history.status == "running" { Label("Backing up…", systemImage: "clock") }
+                ForEach(history.items) { snapshot in
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(date(snapshot.createdAt)).font(.body)
+                            Text("\(snapshot.receipts) receipts · \(ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Menu("Download") {
+                            Button("Reuse verified receipts") { download(snapshot, mode: .smart) }
+                            Button("Full ZIP") { download(snapshot, mode: .full) }
+                            Button("Metadata only") { download(snapshot, mode: .metadata) }
+                        }.fixedSize().disabled(busy)
+                    }
+                }
+                Text("Reuse verifies local files and downloads missing receipts. Metadata alone is for inspection and cannot be imported as a complete backup.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.isEmpty { Text(message).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Button("Refresh") { refresh() }.disabled(busy)
+                Spacer()
+                if let history {
+                    Button("Back Up Now") { refresh(start: true) }
+                        .disabled(busy || history.status == "running")
+                }
+            }
+        }
+        .padding()
+
+        .onAppear { refresh() }
+        .onDisappear { task?.cancel() }
+        .sheet(item: $sharing) { file in
+            BackupShareSheet(url: file.url) { _, _ in
+                try? FileManager.default.removeItem(at: file.url)
+                sharing = nil
+            }
+        }
+    }
+    private func run(_ block: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        message = ""
+        task = Task { @MainActor in
+            defer { busy = false }
+            do { try await block() }
+            catch is CancellationError {}
+            catch { message = "Couldn’t complete this request. Check the signed-in backup account, connection and available storage." }
+        }
+    }
+    private func refresh(start: Bool = false) {
+        run {
+            if start {
+                let _: Started = try await ReceiptAnalysisClient.shared.backupRequest(["action": "start"])
+                message = "Requested a new snapshot. Refresh to check progress."
+            }
+            history = try await ReceiptAnalysisClient.shared.backupRequest(nil)
+        }
+    }
+    enum Mode { case smart, full, metadata }
+
+    private func signed(_ id: String, hashes: [String]) async throws -> [String: URL] {
+        let result: Links = try await ReceiptAnalysisClient.shared.backupRequest(["action": "links", "id": id, "hashes": hashes])
+        return result.links
+    }
+    private func download(_ item: Snapshot, mode: Mode) {
+        let filename = "Finances-" + item.createdAt.prefix(10) + (mode == .metadata ? "-metadata.zip" : ".fin.zip")
+
+        run {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = root.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent("Attachments"), withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let links = try await signed(item.id, hashes: [])
+            let bytes = try await Self.file(nil, remote: links["manifest"], hash: item.manifestHash)
+            let manifest = try JSONDecoder().decode(Manifest.self, from: bytes)
+            guard manifest.id == item.id, manifest.assets.count == item.receipts else { throw URLError(.cannotDecodeContentData) }
+            try bytes.write(to: folder.appendingPathComponent("manifest.json"))
+            for (key, name, hash) in [("journal","Journal.json",manifest.journalHash),("payments","payment-identities.json",manifest.paymentsHash)] {
+                let data = try await Self.file(nil, remote: links[key], hash: hash)
+                try await Self.write(data, to: folder.appendingPathComponent(name))
+            }
+            if mode != .metadata {
+                var local: [UUID: URL] = [:]
+                if mode == .smart {
+                    for row in store.data.transactions {
+                        for asset in row.attachment?.assets ?? [] {
+                            local[asset.id] = try? store.cloudKitAttachmentURL(for: asset)
+                        }
+                    }
+                }
+                for i in stride(from: 0, to: manifest.assets.count, by: 64) {
+                    try Task.checkCancellation()
+                    let group = manifest.assets[i..<min(i+64,manifest.assets.count)]
+                    message = "Verifying receipts · \(i + 1) of \(manifest.assets.count)"
+                    var missing: [Manifest.Asset] = []
+                    for asset in group {
+                        if let url = local[asset.id], let data = try? await Self.file(url, remote: nil, hash: asset.sha256) {
+                            try await Self.saveReceipt(data, asset: asset, folder: folder)
+                        } else { missing.append(asset) }
+                    }
+                    if missing.isEmpty { continue }
+                    let urls = try await signed(item.id, hashes: missing.map(\.sha256))
+                    for asset in missing {
+                        try Task.checkCancellation()
+                        let data = try await Self.file(nil, remote: urls[asset.sha256], hash: asset.sha256)
+                        try await Self.saveReceipt(data, asset: asset, folder: folder)
+                    }
+                }
+            }
+            message = "Preparing archive…"
+            let archive = root.appendingPathComponent(String(filename))
+            try await Task.detached {
+                try FileManager.default.zipItem(at: folder, to: archive, shouldKeepParent: false)
+            }.value
+            try Task.checkCancellation()
+            let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + filename)
+            try FileManager.default.moveItem(at: archive, to: destination)
+            sharing = SharedBackupFile(url: destination)
+            message = "Prepared verified archive."
+        }
+    }
+    private nonisolated static func file(_ local: URL?, remote: URL?, hash: String) async throws -> Data {
+        let data: Data
+        if let local { data = try Data(contentsOf: local) }
+        else if let remote, remote.scheme == "https", remote.host?.hasSuffix(".amazonaws.com") == true {
+            let (body, response) = try await URLSession.shared.data(for: URLRequest(url: remote, cachePolicy: .reloadIgnoringLocalCacheData))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            data = body
+        } else { throw URLError(.badURL) }
+        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == hash else { throw URLError(.cannotDecodeContentData) }
+        return data
+    }
+    private nonisolated static func write(_ bytes: Data, to url: URL) async throws { try bytes.write(to: url) }
+    private nonisolated static func saveReceipt(_ data: Data, asset: Manifest.Asset, folder: URL) async throws {
+        guard data.count == asset.size else { throw URLError(.cannotDecodeContentData) }
+        try data.write(to: folder.appendingPathComponent("Attachments/attachment_asset_" + asset.id.uuidString))
     }
 }
