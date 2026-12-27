@@ -856,34 +856,23 @@ private struct SuggestionsSettingsView: View {
 private struct ScheduledBackupsView: View {
     @EnvironmentObject private var store: MobileLedgerStore
     @State private var sharing: SharedBackupFile?
-    @State private var history: History?
+    private let backups = ReceiptAnalysisClient.shared.scheduledBackups
+    private var history: History? { backups.history }
+    @State private var pendingDeletion: ScheduledBackupStore.Deletion?
     @State private var showAll = false
     private let previewCount = 3
     @State private var message = ""
     @State private var busy = false
     @State private var task: Task<Void, Never>?
 
-    struct JournalOption: Decodable, Identifiable, Sendable {
-        let id, name, manifestHash: String
-        let receipts, transactions: Int
-        let bytes: Int64
+    private var working: Bool {
+        busy || backups.status == .refreshing || backups.status == .deleting
     }
-    struct Snapshot: Decodable, Identifiable, Sendable {
-        let id, createdAt, manifestHash: String
-        let receipts, transactions: Int
-        let bytes: Int64
-        let journalOptions: [JournalOption]?
-    }
-    struct History: Decodable, Sendable {
-        let items: [Snapshot]
-        let next, status: String
+    private var needsRetry: Bool { backups.status == .failed }
 
-        // Include journals since renamed or removed, using the most recent recorded name.
-        var journals: [JournalOption] {
-            var seen = Set<String>()
-            return items.flatMap { $0.journalOptions ?? [] }.filter { seen.insert($0.id).inserted }
-        }
-    }
+    typealias JournalOption = ScheduledBackupStore.JournalOption
+    typealias Snapshot = ScheduledBackupStore.Snapshot
+    typealias History = ScheduledBackupStore.History
     struct Links: Decodable, Sendable { let links: [String: URL] }
     struct Started: Decodable, Sendable { let ok: Bool }
     struct Manifest: Decodable, Sendable {
@@ -915,12 +904,25 @@ private struct ScheduledBackupsView: View {
     }
 
     private func date(_ value: String) -> String {
-        let parser = ISO8601DateFormatter()
-        if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
-        return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
+        ScheduledBackupStore.date(value)?.formatted(date: .abbreviated, time: .shortened) ?? value
     }
 
-    private func schedule(_ history: History) -> some View {
+    private func deleteButton(_ snapshot: Snapshot) -> some View {
+        Button(role: .destructive) {
+            pendingDeletion = backups.deletion(for: snapshot)
+        } label: {
+            Image(systemName: "trash")
+                .foregroundStyle(.red)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(working || !backups.canChange)
+        .accessibilityIdentifier("backup-delete-\(snapshot.id)")
+        .accessibilityLabel("Delete backup from \(date(snapshot.createdAt)) for all journals")
+    }
+
+    private func schedule(_ history: History?) -> some View {
         Section {
             LabeledContent {
                 Text("Fridays, 10 PM PT")
@@ -928,11 +930,15 @@ private struct ScheduledBackupsView: View {
                 SettingsIconLabel(title: "Schedule", systemImage: "repeat", tint: .indigo)
             }
             LabeledContent {
-                Text(date(history.next))
+                if let history {
+                    Text(date(history.next))
+                } else {
+                    Text("—").foregroundStyle(.secondary)
+                }
             } label: {
                 SettingsIconLabel(title: "Next Backup", systemImage: "calendar", tint: .red)
             }
-            if history.status == "running" {
+            if history?.status == "running" {
                 HStack {
                     ProgressView()
                     Text("Backing up all journals…")
@@ -941,9 +947,9 @@ private struct ScheduledBackupsView: View {
                 Button { refresh(start: true) } label: {
                     Label("Back Up Now", systemImage: "icloud.and.arrow.up")
                 }
-                .disabled(busy)
+                .disabled(working || !backups.canChange)
             }
-            if history.status == "failed" {
+            if history?.status == "failed" {
                 Label("Last backup failed. Check your iCloud connection.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             }
@@ -952,8 +958,8 @@ private struct ScheduledBackupsView: View {
         }
     }
 
-    private func downloadOptions(_ history: History) -> some View {
-        let journals = history.journals
+    private func downloadOptions(_ history: History?) -> some View {
+        let journals = history?.journals ?? []
         return Section {
             Picker(selection: $selectedJournalID) {
                 Text("All Journals").tag(String?.none)
@@ -980,12 +986,13 @@ private struct ScheduledBackupsView: View {
             Text(format.explanation)
         }
         .pickerStyle(.menu)
-        .disabled(busy)
+        .disabled(working)
     }
 
     private func backupRow(_ snapshot: Snapshot, latest: Bool) -> some View {
-        let journal = snapshot.journalOptions?.first { $0.id == selectedJournalID }
-        let missing = selectedJournalID != nil && journal == nil
+        let target = snapshot.target(for: selectedJournalID)
+        let journal = target?.journal
+        let missing = target == nil
         let timestamp = date(snapshot.createdAt)
         let size = ByteCountFormatter.string(fromByteCount: journal?.bytes ?? snapshot.bytes, countStyle: .file)
         let count = journal?.transactions ?? snapshot.transactions
@@ -1020,20 +1027,29 @@ private struct ScheduledBackupsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(busy || missing)
+        .disabled(working || missing)
         .accessibilityIdentifier("backup-row-\(snapshot.id)")
         .accessibilityHint(missing ? "" : "Download \(format.rawValue) for \(journal?.name ?? "all journals")")
     }
 
-    private func backupList(_ history: History) -> some View {
-        let items = history.items
+    private func backupList(_ history: History?) -> some View {
+        let items = history?.items ?? []
         let extra = items.count - previewCount
         return Section {
-            if items.isEmpty {
+            if history == nil {
+                if needsRetry {
+                    Text("Couldn’t load backups.").foregroundStyle(.secondary)
+                } else {
+                    ProgressView("Loading backups…")
+                }
+            } else if items.isEmpty {
                 Text("No completed backups yet.").foregroundStyle(.secondary)
             }
             ForEach(items.prefix(showAll ? items.count : previewCount)) { snapshot in
-                backupRow(snapshot, latest: snapshot.id == items.first?.id)
+                HStack(spacing: 6) {
+                    backupRow(snapshot, latest: snapshot.id == items.first?.id)
+                    deleteButton(snapshot)
+                }
             }
             if extra > 0 {
                 Button {
@@ -1041,7 +1057,7 @@ private struct ScheduledBackupsView: View {
                 } label: {
                     Label(showAll ? "Show Less" : "Show \(extra) More", systemImage: showAll ? "chevron.up" : "chevron.down")
                 }
-                .disabled(busy)
+                .disabled(working)
             }
         } header: {
             Text("Recent Backups")
@@ -1054,39 +1070,59 @@ private struct ScheduledBackupsView: View {
 
     var body: some View {
         Form {
-            if let history {
-                schedule(history)
-                if !history.items.isEmpty {
-                    downloadOptions(history)
-                }
-            }
-            if busy || !message.isEmpty {
+            schedule(history)
+            downloadOptions(history).disabled(history?.items.isEmpty != false)
+            if !message.isEmpty || needsRetry {
                 Section {
-                    HStack {
-                        if busy { ProgressView() }
-                        Text(message.isEmpty ? "Loading backups…" : message)
-                            .font(.subheadline)
+                    if !message.isEmpty {
+                        HStack {
+                            if busy { ProgressView() }
+                            Text(message).font(.subheadline)
+                        }
                     }
-                    if history == nil && !busy {
-                        Button("Try Again") { refresh() }
+                    if needsRetry {
+                        if history != nil {
+                            Text("Showing saved history.").foregroundStyle(.secondary)
+                        }
+                        Button("Try Again") { refresh() }.disabled(working)
                     }
                 }
             }
-            if let history { backupList(history) }
+            backupList(history)
         }
         .compactGroupedForm()
         .navigationTitle("Scheduled Backups")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { refresh() } label: {
-                    Label("Refresh Backups", systemImage: "arrow.clockwise")
+                if backups.status == .refreshing && history != nil {
+                    ProgressView().accessibilityLabel("Refreshing backups")
+                } else {
+                    Button { refresh() } label: {
+                        Label("Refresh Backups", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(working)
                 }
-                .disabled(busy)
             }
         }
-        .task { if history == nil { refresh() } }
-        .onDisappear { task?.cancel() }
+        .task { refresh() }
+        .onChange(of: history == nil) { _, cleared in
+            guard cleared else { return }
+            pendingDeletion = nil
+            selectedJournalID = nil
+        }
+        .onDisappear {
+            if backups.status != .deleting { task?.cancel() }
+        }
+        .alert(item: $pendingDeletion) { deletion in
+            let warning = deletion.confirmLast ? " You’ll have no scheduled backups left." : ""
+            return Alert(
+                title: Text(deletion.confirmLast ? "Delete Your Last Backup?" : "Delete Backup?"),
+                message: Text("This permanently removes the \(date(deletion.createdAt)) backup for all journals.\(warning) Your live iCloud data stays intact."),
+                primaryButton: .destructive(Text("Delete")) { delete(deletion) },
+                secondaryButton: .cancel()
+            )
+        }
         .sheet(item: $sharing) { file in
             BackupShareSheet(url: file.url) { _, _ in
                 try? FileManager.default.removeItem(at: file.url)
@@ -1101,30 +1137,61 @@ private struct ScheduledBackupsView: View {
         task = Task { @MainActor in
             defer { busy = false }
             do { try await block() }
-            catch is CancellationError {}
-            catch { message = "Couldn’t complete this request. Check the signed-in backup account, connection and available storage." }
-        }
-    }
-    private func refresh(start: Bool = false) {
-        run {
-            #if DEBUG
-            if CommandLine.arguments.contains("--demo"), let fixture = ProcessInfo.processInfo.environment["FINANCES_TEST_BACKUPS"] {
-                history = try JSONDecoder().decode(History.self, from: Data(fixture.utf8))
-                return
-            }
-            #endif
-            if start {
-                let _: Started = try await ReceiptAnalysisClient.shared.backupRequest(["action": "start"])
-                message = "Requested a new snapshot. Refresh to check progress."
-            }
-            history = try await ReceiptAnalysisClient.shared.backupRequest(nil)
-            if let history {
-                if history.items.count <= previewCount { showAll = false }
-                if let selectedJournalID, !history.journals.contains(where: { $0.id == selectedJournalID }) {
-                    self.selectedJournalID = nil
-                    message = "The selected journal is no longer in these backups. Showing all journals."
+            catch is CancellationError { message = "" }
+            catch let error as ScheduledBackupError { message = error.message }
+            catch {
+                if !Task.isCancelled {
+                    message = needsRetry
+                        ? "Check your iCloud account and connection, then refresh the backup list."
+                        : "Couldn’t complete this request. Check your connection and available storage."
                 }
             }
+        }
+    }
+
+    private func reconcileSelection() {
+        guard let history else { return }
+        if history.items.count <= previewCount { showAll = false }
+        if let selectedJournalID, !history.journals.contains(where: { $0.id == selectedJournalID }) {
+            self.selectedJournalID = nil
+            message = "The selected journal is no longer in these backups. Showing all journals."
+        }
+    }
+
+    private func refresh(start: Bool = false) {
+        run {
+            try await backups.refresh {
+                #if DEBUG
+                if CommandLine.arguments.contains("--demo"),
+                   let fixture = ProcessInfo.processInfo.environment["FINANCES_TEST_BACKUPS"] {
+                    return try JSONDecoder().decode(History.self, from: Data(fixture.utf8))
+                }
+                #endif
+                if start {
+                    message = "Requesting backup…"
+                    let _: Started = try await ReceiptAnalysisClient.shared.backupRequest(["action": "start"])
+                    message = "Backup requested for all journals. Refresh to check progress."
+                }
+                return try await ReceiptAnalysisClient.shared.backupRequest(nil)
+            }
+            reconcileSelection()
+        }
+    }
+
+    private func delete(_ deletion: ScheduledBackupStore.Deletion) {
+        run {
+            message = "Deleting backup…"
+            try await backups.delete(deletion) { confirmation in
+                #if DEBUG
+                if CommandLine.arguments.contains("--demo"),
+                   ProcessInfo.processInfo.environment["FINANCES_TEST_BACKUPS"] != nil {
+                    return ScheduledBackupStore.Deleted(deleted: confirmation.id)
+                }
+                #endif
+                return try await ReceiptAnalysisClient.shared.backupRequest(confirmation.request)
+            }
+            message = "Backup deleted."
+            reconcileSelection()
         }
     }
 

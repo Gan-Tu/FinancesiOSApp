@@ -3,6 +3,7 @@ import CloudKit
 import Combine
 import CryptoKit
 import Foundation
+import Observation
 import ImageIO
 import Security
 import UniformTypeIdentifiers
@@ -131,6 +132,125 @@ private final class ReceiptSessionObservers {
     deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
 }
 
+struct ScheduledBackupError: Error { let message: String }
+
+// Session-only summaries. Signed links and receipt data never enter this store.
+@MainActor @Observable
+final class ScheduledBackupStore {
+    struct JournalOption: Decodable, Identifiable, Sendable {
+        let id, name, manifestHash: String
+        let receipts, transactions: Int
+        let bytes: Int64
+    }
+
+    struct Snapshot: Decodable, Identifiable, Sendable {
+        let id, createdAt, manifestHash: String
+        let receipts, transactions: Int
+        let bytes: Int64
+        let journalOptions: [JournalOption]?
+        var expiresAt: String?
+
+        struct Target {
+            let journal: JournalOption?
+            let transactions, receipts: Int
+            let bytes: Int64
+        }
+
+        // Never substitute the full account archive when a journal is missing.
+        func target(for id: String?) -> Target? {
+            guard let id else {
+                return Target(journal: nil, transactions: transactions, receipts: receipts, bytes: bytes)
+            }
+            guard let journal = journalOptions?.first(where: { $0.id == id }) else { return nil }
+            return Target(journal: journal, transactions: journal.transactions, receipts: journal.receipts, bytes: journal.bytes)
+        }
+    }
+
+    struct History: Decodable, Sendable {
+        var items: [Snapshot]
+        let next, status: String
+
+        // Snapshots are newest first. Keep older journals reachable.
+        var journals: [JournalOption] {
+            var seen = Set<String>()
+            return items.flatMap { $0.journalOptions ?? [] }.filter { seen.insert($0.id).inserted }
+        }
+    }
+
+    struct Deletion: Identifiable, Equatable, Sendable {
+        let id, createdAt: String
+        let confirmLast: Bool
+
+        var request: [String: Any] {
+            ["action": "delete", "id": id, "confirmLast": confirmLast]
+        }
+    }
+
+    struct Deleted: Decodable, Sendable { let deleted: String }
+    enum Status { case idle, refreshing, ready, failed, deleting }
+    private(set) var history: History?
+    private(set) var status: Status = .idle
+    private var revision = 0
+
+    var canChange: Bool { status == .ready && history?.status != "running" }
+
+    static func date(_ value: String) -> Date? {
+        let parser = ISO8601DateFormatter()
+        if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
+        return parser.date(from: value)
+    }
+
+    func clear() {
+        revision += 1
+        history = nil
+        status = .failed
+    }
+
+    func refresh(load: () async throws -> History) async throws {
+        guard status != .deleting else { throw CancellationError() }
+        revision += 1
+        let stamp = revision
+        status = .refreshing
+        let now = Date()
+        history?.items.removeAll { item in
+            guard let expiry = item.expiresAt else { return false }
+            return (Self.date(expiry) ?? .distantPast) <= now
+        }
+        do {
+            let updated = try await load()
+            try Task.checkCancellation()
+            guard revision == stamp else { throw CancellationError() }
+            history = updated
+            status = .ready
+        } catch {
+            if revision == stamp { status = .failed }
+            throw error
+        }
+    }
+
+    func deletion(for snapshot: Snapshot) -> Deletion? {
+        guard canChange, let history, history.items.contains(where: { $0.id == snapshot.id }) else { return nil }
+        return Deletion(id: snapshot.id, createdAt: snapshot.createdAt, confirmLast: history.items.count == 1)
+    }
+
+    func delete(_ confirmation: Deletion, send: (Deletion) async throws -> Deleted) async throws {
+        guard let item = history?.items.first(where: { $0.id == confirmation.id }),
+              deletion(for: item) == confirmation else { throw URLError(.badServerResponse) }
+        let stamp = revision
+        status = .deleting
+        do {
+            let result = try await send(confirmation)
+            guard revision == stamp else { throw CancellationError() }
+            guard result.deleted == confirmation.id else { throw URLError(.cannotDecodeContentData) }
+            history?.items.removeAll { $0.id == result.deleted }
+            status = .ready
+        } catch {
+            if revision == stamp { status = .failed }
+            throw error
+        }
+    }
+}
+
 @MainActor final class ReceiptAnalysisClient: ObservableObject {
     static let shared = ReceiptAnalysisClient()
     private var lastWarmup: [String: Date] = [:]
@@ -154,7 +274,15 @@ private final class ReceiptSessionObservers {
     private var authEndpoint = ""
     private let session: URLSession
     private let credentialStore: any ReceiptCredentialStore
-    private var credential: ReceiptSessionCredential?
+    let scheduledBackups = ScheduledBackupStore()
+    private var credential: ReceiptSessionCredential? {
+        didSet {
+            if let oldUser = oldValue?.cloudKitUserID,
+               oldUser != credential?.cloudKitUserID || oldValue?.cloudKitScope != credential?.cloudKitScope {
+                scheduledBackups.clear()
+            }
+        }
+    }
     private var generation = UUID()
     private let observers = ReceiptSessionObservers()
     init(
@@ -474,6 +602,15 @@ private final class ReceiptSessionObservers {
                 if !authEndpoint.isEmpty { try credentialStore.remove(endpoint: authEndpoint) }
                 credential = nil; token = ""; authenticated = false
             }
+            if req.url?.path == "/api/v1/backups" {
+                if http.statusCode == 401 || http.statusCode == 403 ||
+                    (http.statusCode == 404 && req.httpMethod == "GET") {
+                    scheduledBackups.clear()
+                }
+                if http.statusCode == 409 || http.statusCode == 404 {
+                    throw ScheduledBackupError(message: message)
+                }
+            }
             if http.statusCode == 413 { throw AssistError.attachmentLimit(message) }
             throw AssistError.message(message)
         }
@@ -485,14 +622,28 @@ private final class ReceiptSessionObservers {
         return try JSONDecoder().decode(T.self, from: data)
     }
     func backupRequest<T: Decodable & Sendable>(_ body: [String: Any]?) async throws -> T {
+        guard !CommandLine.arguments.contains("--demo"),
+              !CommandLine.arguments.contains(where: { $0.hasPrefix("--qa-data-directory") }) else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        let deleting = body?["action"] as? String == "delete"
+        let previousUser = credential?.cloudKitUserID
         let endpoint = "https://finances.tugan.app"
         _ = try await renewSession(endpoint: endpoint)
         if !authenticated || credential?.cloudKitUserID == nil {
             guard try await connectCloudKit(endpoint: endpoint) else { throw URLError(.userAuthenticationRequired) }
         }
-        guard authenticated, credential?.cloudKitUserID != nil else { throw URLError(.userAuthenticationRequired) }
+        guard authenticated, let user = credential?.cloudKitUserID else { throw URLError(.userAuthenticationRequired) }
+        // Never replay a destructive request after an account change or a failed session.
+        if deleting && (previousUser != user || scheduledBackups.status != .deleting) {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
         let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
-        return try await perform(request("backups", endpoint: endpoint, method: body == nil ? "GET" : "POST", data: data))
+        let req = try request("backups", endpoint: endpoint, method: body == nil ? "GET" : "POST", data: data)
+        let result: T = try await perform(req, retryAuthentication: !deleting)
+        guard credential?.cloudKitUserID == user else { throw CancellationError() }
+        return result
     }
 
     func prepareSignIn(endpoint: String) async {

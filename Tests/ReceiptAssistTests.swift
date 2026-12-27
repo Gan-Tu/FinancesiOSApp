@@ -518,12 +518,18 @@ extension ReceiptAssistTests {
     }
     func testAccountChangeClearsPersistedReceiptSession() async throws {
         let store = MemoryReceiptCredentials()
-        try store.save(syntheticSession(), endpoint: "https://finances.tugan.app")
+        var session = try syntheticSession()
+        session.cloudKitUserID = "synthetic-cloud-user"
+        session.cloudKitScope = "test:production"
+        try store.save(session, endpoint: "https://finances.tugan.app")
         let client = ReceiptAnalysisClient(credentialStore: store)
         try client.restoreSession(endpoint: "https://finances.tugan.app")
+        try await client.scheduledBackups.refresh { try scheduledHistory() }
+        XCTAssertEqual(client.scheduledBackups.history?.items.count, 2)
         NotificationCenter.default.post(name: .CKAccountChanged, object: nil)
         for _ in 0..<20 where client.authenticated { await Task.yield() }
         XCTAssertFalse(client.authenticated)
+        XCTAssertNil(client.scheduledBackups.history)
         XCTAssertTrue(store.values.isEmpty)
     }
     func testReceiptSessionKeychainRoundTrip() throws {
@@ -656,4 +662,94 @@ extension ReceiptAssistTests {
         XCTAssertLessThanOrEqual(controller.sizeThatFits(in: CGSize(width: 340, height: 1000)).height, 240)
     }
     #endif
+}
+
+extension ReceiptAssistTests {
+    private func scheduledHistory() throws -> ScheduledBackupStore.History {
+        let json = #"""
+        {"next":"2099-03-14T06:00:00Z","status":"complete","items":[
+            {"id":"new","createdAt":"2026-12-26T06:00:00.000Z","expiresAt":"2099-01-01T00:00:00.000Z",
+             "manifestHash":"h1","transactions":42,"receipts":7,"bytes":2200000000,
+             "journalOptions":[{"id":"travel","name":"Travel","manifestHash":"j","transactions":4,"receipts":2,"bytes":120}]},
+            {"id":"old","createdAt":"2026-12-19T06:00:00Z","manifestHash":"h2","transactions":35,"receipts":5,"bytes":210}
+        ]}
+        """#
+        return try JSONDecoder().decode(ScheduledBackupStore.History.self, from: Data(json.utf8))
+    }
+
+    func testScheduledBackupCacheSurvivesOfflineRefreshAndRejectsStaleResponses() async throws {
+        let store = ScheduledBackupStore()
+        var history = try scheduledHistory()
+        history.items[1].expiresAt = "2001-01-01T00:00:00Z"
+        try await store.refresh {
+            XCTAssertNil(store.history)
+            XCTAssertEqual(store.status, .refreshing)
+            return history
+        }
+        do {
+            try await store.refresh {
+                XCTAssertEqual(store.history?.items.map(\.id), ["new"])
+                XCTAssertEqual(store.history?.items.first?.bytes, 2_200_000_000)
+                XCTAssertFalse(store.canChange)
+                throw URLError(.notConnectedToInternet)
+            }
+            XCTFail("Expected offline refresh to fail")
+        } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
+        XCTAssertEqual(store.status, .failed)
+        XCTAssertEqual(store.history?.journals.first?.id, "travel")
+        XCTAssertNil(store.deletion(for: history.items[0]))
+        do {
+            try await store.refresh {
+                store.clear()
+                return history
+            }
+            XCTFail("An old account's response must be discarded")
+        } catch is CancellationError {}
+        XCTAssertNil(store.history)
+        try await store.refresh { .init(items: [], next: history.next, status: "idle") }
+        XCTAssertEqual(store.status, .ready)
+        XCTAssertEqual(store.history?.items.count, 0)
+    }
+
+    func testScheduledBackupDeletionRequiresAcknowledgmentAndLastBackupConfirmation() async throws {
+        let store = ScheduledBackupStore()
+        let history = try scheduledHistory()
+        let latest = history.items[0], older = history.items[1]
+        try await store.refresh { .init(items: history.items, next: history.next, status: "running") }
+        XCTAssertNil(store.deletion(for: latest))
+        try await store.refresh { history }
+        let first = try XCTUnwrap(store.deletion(for: latest))
+        let stale = try XCTUnwrap(store.deletion(for: older))
+        XCTAssertEqual(Set(first.request.keys), ["action", "id", "confirmLast"])
+        XCTAssertEqual(first.request["action"] as? String, "delete")
+        XCTAssertEqual(first.request["id"] as? String, latest.id)
+        XCTAssertEqual(first.request["confirmLast"] as? Bool, false)
+        do {
+            try await store.delete(first) { _ in .init(deleted: older.id) }
+            XCTFail("A different snapshot ID cannot acknowledge the deletion")
+        } catch let error as URLError { XCTAssertEqual(error.code, .cannotDecodeContentData) }
+        XCTAssertEqual(store.history?.items.count, 2)
+        XCTAssertFalse(store.canChange)
+        try await store.refresh { history }
+        try await store.delete(first) { request in
+            XCTAssertEqual(store.status, .deleting)
+            XCTAssertEqual(store.history?.items.count, 2)
+            XCTAssertNil(store.deletion(for: latest))
+            return .init(deleted: request.id)
+        }
+        XCTAssertEqual(store.history?.items.map(\.id), [older.id])
+        XCTAssertTrue(store.history?.journals.isEmpty == true)
+        do {
+            try await store.delete(stale) { _ in
+                XCTFail("Must re-confirm the last remaining backup")
+                return .init(deleted: older.id)
+            }
+            XCTFail("Expected stale confirmation to be rejected")
+        } catch let error as URLError { XCTAssertEqual(error.code, .badServerResponse) }
+        let last = try XCTUnwrap(store.deletion(for: older))
+        XCTAssertEqual(last.request["confirmLast"] as? Bool, true)
+        try await store.delete(last) { request in .init(deleted: request.id) }
+        XCTAssertEqual(store.history?.items.count, 0)
+        XCTAssertNil(store.deletion(for: older))
+    }
 }

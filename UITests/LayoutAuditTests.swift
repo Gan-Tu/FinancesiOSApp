@@ -147,6 +147,21 @@ final class LayoutAuditTests: XCTestCase {
         if !app.buttons["Show Less"].isHittable { app.swipeUp() }
         tap("Show Less")
         XCTAssertFalse(unavailable.exists)
+
+        let trash = app.buttons["backup-delete-26"]
+        if !trash.isHittable { app.swipeDown() }
+        tap("backup-delete-26")
+        let confirmation = app.alerts["Delete Backup?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "all journals")).firstMatch.exists)
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(latest.exists)
+        tap("backup-delete-26")
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["backup-row-19"].exists)
     }
 
     func testSettingsScreens() throws {
