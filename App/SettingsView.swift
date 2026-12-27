@@ -860,6 +860,8 @@ private struct ScheduledBackupsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sharing: SharedBackupFile?
     @State private var history: History?
+    @State private var showAll = false
+    private let previewCount = 3
     @State private var message = ""
     @State private var busy = false
     @State private var task: Task<Void, Never>?
@@ -890,6 +892,80 @@ private struct ScheduledBackupsView: View {
         if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
         return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
     }
+    private func snapshotDetails(_ snapshot: Snapshot, latest: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(date(snapshot.createdAt)).font(.subheadline.weight(.medium))
+                if latest {
+                    Text("Latest").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.1), in: Capsule())
+                }
+            }
+            Text("\(snapshot.transactions) transactions · \(snapshot.receipts) receipts · \(ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func downloadMenu(_ snapshot: Snapshot) -> some View {
+        Menu("Download") {
+            Button("Reuse verified receipts") { download(snapshot, mode: .smart) }
+            Button("Full ZIP") { download(snapshot, mode: .full) }
+            Button("Metadata only") { download(snapshot, mode: .metadata) }
+        }
+        .fixedSize()
+        .disabled(busy)
+        .accessibilityLabel("Download backup from \(date(snapshot.createdAt))")
+    }
+
+    private func backupList(_ history: History) -> some View {
+        // The API returns completed snapshots newest first.
+        let items = history.items
+        let extra = items.count - previewCount
+        return VStack(spacing: 0) {
+            if items.isEmpty {
+                Text("No completed backups yet.").foregroundStyle(.secondary).padding()
+            }
+            ForEach(items.prefix(showAll ? items.count : previewCount)) { snapshot in
+                let latest = snapshot.id == items.first?.id
+                if !latest { Divider() }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        snapshotDetails(snapshot, latest: latest).fixedSize()
+                        Spacer(minLength: 0)
+                        downloadMenu(snapshot)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        snapshotDetails(snapshot, latest: latest)
+                        downloadMenu(snapshot)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            if extra > 0 {
+                Divider()
+                Button {
+                    showAll.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(showAll ? "Show less" : "Show \(extra) more")
+                        Image(systemName: showAll ? "chevron.up" : "chevron.down").font(.caption)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.tint)
+                .disabled(busy)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.18)))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -898,27 +974,16 @@ private struct ScheduledBackupsView: View {
                 Button("Done") { dismiss() }
             }
             if let history {
-                Text("Next backup · \(date(history.next))").font(.subheadline)
-                Text("Fridays at 10 PM Pacific. Up to five backups for one month.").font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Next backup · \(date(history.next))", systemImage: "calendar")
+                        .font(.subheadline)
+                    Text("Fridays at 10 PM Pacific · Up to five backups for one month")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if history.status == "failed" { Text("Last backup failed. Check your iCloud connection.").foregroundStyle(.red) }
                 if history.status == "running" { Label("Backing up…", systemImage: "clock") }
-                ForEach(history.items) { snapshot in
-                    Divider()
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(date(snapshot.createdAt)).font(.body)
-                            Text("\(snapshot.receipts) receipts · \(ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Menu("Download") {
-                            Button("Reuse verified receipts") { download(snapshot, mode: .smart) }
-                            Button("Full ZIP") { download(snapshot, mode: .full) }
-                            Button("Metadata only") { download(snapshot, mode: .metadata) }
-                        }.fixedSize().disabled(busy)
-                    }
-                }
-                Text("Reuse verifies local files and downloads missing receipts. Metadata alone is for inspection and cannot be imported as a complete backup.")
+                backupList(history)
+                Text("Reuse verified receipts to download only missing or changed files. Metadata alone can’t restore receipts.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !message.isEmpty { Text(message).font(.callout).fixedSize(horizontal: false, vertical: true) }
@@ -961,6 +1026,7 @@ private struct ScheduledBackupsView: View {
                 message = "Requested a new snapshot. Refresh to check progress."
             }
             history = try await ReceiptAnalysisClient.shared.backupRequest(nil)
+            if let history, history.items.count <= previewCount { showAll = false }
         }
     }
     enum Mode { case smart, full, metadata }
