@@ -494,17 +494,15 @@ struct BackupSettingsView: View {
     @State private var pendingImport: URL?
     @State private var sharing: SharedBackupFile?
 
-    @State private var showHistory = false
-
     var body: some View {
         Form {
             Section {
-                Button { showHistory = true } label: {
-                    Label("Scheduled Backups", systemImage: "clock.arrow.circlepath")
-                }.disabled(backup.isRunning)
-            }
-            .sheet(isPresented: $showHistory) {
-                ScrollView { ScheduledBackupsView().environmentObject(store) }
+                NavigationLink {
+                    ScheduledBackupsView()
+                } label: {
+                    SettingsIconLabel(title: "Scheduled Backups", systemImage: "clock.arrow.circlepath", tint: .blue)
+                }
+                .disabled(backup.isRunning)
             }
             Section {
                 Button { backup.export(using: store) } label: {
@@ -857,7 +855,6 @@ private struct SuggestionsSettingsView: View {
 
 private struct ScheduledBackupsView: View {
     @EnvironmentObject private var store: MobileLedgerStore
-    @Environment(\.dismiss) private var dismiss
     @State private var sharing: SharedBackupFile?
     @State private var history: History?
     @State private var showAll = false
@@ -880,6 +877,12 @@ private struct ScheduledBackupsView: View {
     struct History: Decodable, Sendable {
         let items: [Snapshot]
         let next, status: String
+
+        // Include journals since renamed or removed, using the most recent recorded name.
+        var journals: [JournalOption] {
+            var seen = Set<String>()
+            return items.flatMap { $0.journalOptions ?? [] }.filter { seen.insert($0.id).inserted }
+        }
     }
     struct Links: Decodable, Sendable { let links: [String: URL] }
     struct Started: Decodable, Sendable { let ok: Bool }
@@ -894,137 +897,195 @@ private struct ScheduledBackupsView: View {
         let assets: [Asset]
     }
 
+    @State private var selectedJournalID: String?
+    @State private var format: Mode = .smart
+
+    enum Mode: String, CaseIterable {
+        case smart = "Smart ZIP"
+        case full = "Full ZIP"
+        case metadata = "Metadata Only"
+
+        var explanation: String {
+            switch self {
+            case .smart: "Creates a complete ZIP by reusing verified receipts on this device and downloading the rest."
+            case .full: "Downloads every receipt from the backup, including files already on this device."
+            case .metadata: "Includes journal data without receipt files. For inspection only."
+            }
+        }
+    }
+
     private func date(_ value: String) -> String {
         let parser = ISO8601DateFormatter()
         if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
         return parser.date(from: value)?.formatted(date: .abbreviated, time: .shortened) ?? value
     }
-    private func snapshotDetails(_ snapshot: Snapshot, latest: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(date(snapshot.createdAt)).font(.subheadline.weight(.medium))
-                if latest {
-                    Text("Latest").font(.caption.weight(.semibold))
-                        .foregroundStyle(.tint)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.1), in: Capsule())
-                }
+
+    private func schedule(_ history: History) -> some View {
+        Section {
+            LabeledContent {
+                Text("Fridays, 10 PM PT")
+            } label: {
+                SettingsIconLabel(title: "Schedule", systemImage: "repeat", tint: .indigo)
             }
-            Text("\(snapshot.transactions) transactions · \(snapshot.receipts) receipts · \(ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file))")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private func formats(_ snapshot: Snapshot, journal: JournalOption? = nil) -> some View {
-        Button("Reuse verified receipts") { download(snapshot, journal: journal, mode: .smart) }
-        Button("Full ZIP") { download(snapshot, journal: journal, mode: .full) }
-        Button("Metadata only") { download(snapshot, journal: journal, mode: .metadata) }
-    }
-
-    private func downloadMenu(_ snapshot: Snapshot) -> some View {
-        Menu("Download") {
-            if let options = snapshot.journalOptions, options.count > 1 {
-                Menu("All journals") { formats(snapshot) }
-                Divider()
-                ForEach(options) { journal in
-                    let size = ByteCountFormatter.string(fromByteCount: journal.bytes, countStyle: .file)
-                    let repeated = options.filter { $0.name == journal.name }.count > 1
-                    let name = repeated ? journal.name + " · " + String(journal.id.prefix(8)) : journal.name
-                    Menu("\(name) · \(journal.transactions) transactions · \(size)") {
-                        formats(snapshot, journal: journal)
-                    }
+            LabeledContent {
+                Text(date(history.next))
+            } label: {
+                SettingsIconLabel(title: "Next Backup", systemImage: "calendar", tint: .red)
+            }
+            if history.status == "running" {
+                HStack {
+                    ProgressView()
+                    Text("Backing up all journals…")
                 }
             } else {
-                formats(snapshot)
+                Button { refresh(start: true) } label: {
+                    Label("Back Up Now", systemImage: "icloud.and.arrow.up")
+                }
+                .disabled(busy)
             }
+            if history.status == "failed" {
+                Label("Last backup failed. Check your iCloud connection.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        } footer: {
+            Text("Backups include all journals. Up to five are kept for one month.")
         }
-        .fixedSize()
+    }
+
+    private func downloadOptions(_ history: History) -> some View {
+        let journals = history.journals
+        return Section {
+            Picker(selection: $selectedJournalID) {
+                Text("All Journals").tag(String?.none)
+                ForEach(journals) { journal in
+                    let duplicate = journals.contains { $0.id != journal.id && $0.name == journal.name }
+                    Text(duplicate ? journal.name + " · " + String(journal.id.prefix(8)) : journal.name)
+                        .tag(Optional(journal.id))
+                }
+            } label: {
+                SettingsIconLabel(title: "Journal", systemImage: "book.closed.fill", tint: .blue)
+            }
+            .accessibilityIdentifier("backup-journal")
+            Picker(selection: $format) {
+                ForEach(Mode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            } label: {
+                SettingsIconLabel(title: "Format", systemImage: "doc.zipper", tint: .orange)
+            }
+            .accessibilityIdentifier("backup-format")
+        } header: {
+            Text("Download Options")
+        } footer: {
+            Text(format.explanation)
+        }
+        .pickerStyle(.menu)
         .disabled(busy)
-        .accessibilityLabel("Download backup from \(date(snapshot.createdAt))")
+    }
+
+    private func backupRow(_ snapshot: Snapshot, latest: Bool) -> some View {
+        let journal = snapshot.journalOptions?.first { $0.id == selectedJournalID }
+        let missing = selectedJournalID != nil && journal == nil
+        let timestamp = date(snapshot.createdAt)
+        let size = ByteCountFormatter.string(fromByteCount: journal?.bytes ?? snapshot.bytes, countStyle: .file)
+        let count = journal?.transactions ?? snapshot.transactions
+        let receipts = journal?.receipts ?? snapshot.receipts
+        return Button {
+            guard !missing else { return }
+            download(snapshot, journal: journal, mode: format)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(timestamp).font(.body.weight(.medium))
+                        if latest {
+                            Text("Latest").font(.caption.weight(.medium))
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    if missing {
+                        Text("Journal not in this backup").font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(count) transactions · \(receipts) receipts · \(size)")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if !missing {
+                    Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(.tint)
+                }
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || missing)
+        .accessibilityIdentifier("backup-row-\(snapshot.id)")
+        .accessibilityHint(missing ? "" : "Download \(format.rawValue) for \(journal?.name ?? "all journals")")
     }
 
     private func backupList(_ history: History) -> some View {
-        // The API returns completed snapshots newest first.
         let items = history.items
         let extra = items.count - previewCount
-        return VStack(spacing: 0) {
+        return Section {
             if items.isEmpty {
-                Text("No completed backups yet.").foregroundStyle(.secondary).padding()
+                Text("No completed backups yet.").foregroundStyle(.secondary)
             }
             ForEach(items.prefix(showAll ? items.count : previewCount)) { snapshot in
-                let latest = snapshot.id == items.first?.id
-                if !latest { Divider() }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        snapshotDetails(snapshot, latest: latest).fixedSize()
-                        Spacer(minLength: 0)
-                        downloadMenu(snapshot)
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        snapshotDetails(snapshot, latest: latest)
-                        downloadMenu(snapshot)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+                backupRow(snapshot, latest: snapshot.id == items.first?.id)
             }
             if extra > 0 {
-                Divider()
                 Button {
                     showAll.toggle()
                 } label: {
-                    HStack(spacing: 5) {
-                        Text(showAll ? "Show less" : "Show \(extra) more")
-                        Image(systemName: showAll ? "chevron.up" : "chevron.down").font(.caption)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
+                    Label(showAll ? "Show Less" : "Show \(extra) More", systemImage: showAll ? "chevron.up" : "chevron.down")
                 }
-                .buttonStyle(.plain).foregroundStyle(.tint)
                 .disabled(busy)
             }
+        } header: {
+            Text("Recent Backups")
+        } footer: {
+            if selectedJournalID != nil {
+                Text("Importing on iPhone replaces all journals. To add just one, use Import Journal on Mac.")
+            }
         }
-        .frame(maxWidth: .infinity)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.18)))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Scheduled backups").font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }
-            }
+        Form {
             if let history {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Next backup · \(date(history.next))", systemImage: "calendar")
-                        .font(.subheadline)
-                    Text("Fridays at 10 PM Pacific · Up to five backups for one month")
-                        .font(.caption).foregroundStyle(.secondary)
+                schedule(history)
+                if !history.items.isEmpty {
+                    downloadOptions(history)
                 }
-                if history.status == "failed" { Text("Last backup failed. Check your iCloud connection.").foregroundStyle(.red) }
-                if history.status == "running" { Label("Backing up…", systemImage: "clock") }
-                backupList(history)
-                Text("Download all journals or just one. Importing on iPhone replaces all journals. To add a single journal, use Import Journal on Mac.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !message.isEmpty { Text(message).font(.callout).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                if busy { ProgressView().controlSize(.small) }
-                Button("Refresh") { refresh() }.disabled(busy)
-                Spacer()
-                if let history {
-                    Button("Back Up Now") { refresh(start: true) }
-                        .disabled(busy || history.status == "running")
+            if busy || !message.isEmpty {
+                Section {
+                    HStack {
+                        if busy { ProgressView() }
+                        Text(message.isEmpty ? "Loading backups…" : message)
+                            .font(.subheadline)
+                    }
+                    if history == nil && !busy {
+                        Button("Try Again") { refresh() }
+                    }
                 }
+            }
+            if let history { backupList(history) }
+        }
+        .compactGroupedForm()
+        .navigationTitle("Scheduled Backups")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { refresh() } label: {
+                    Label("Refresh Backups", systemImage: "arrow.clockwise")
+                }
+                .disabled(busy)
             }
         }
-        .padding()
-
-        .onAppear { refresh() }
+        .task { if history == nil { refresh() } }
         .onDisappear { task?.cancel() }
         .sheet(item: $sharing) { file in
             BackupShareSheet(url: file.url) { _, _ in
@@ -1046,15 +1107,26 @@ private struct ScheduledBackupsView: View {
     }
     private func refresh(start: Bool = false) {
         run {
+            #if DEBUG
+            if CommandLine.arguments.contains("--demo"), let fixture = ProcessInfo.processInfo.environment["FINANCES_TEST_BACKUPS"] {
+                history = try JSONDecoder().decode(History.self, from: Data(fixture.utf8))
+                return
+            }
+            #endif
             if start {
                 let _: Started = try await ReceiptAnalysisClient.shared.backupRequest(["action": "start"])
                 message = "Requested a new snapshot. Refresh to check progress."
             }
             history = try await ReceiptAnalysisClient.shared.backupRequest(nil)
-            if let history, history.items.count <= previewCount { showAll = false }
+            if let history {
+                if history.items.count <= previewCount { showAll = false }
+                if let selectedJournalID, !history.journals.contains(where: { $0.id == selectedJournalID }) {
+                    self.selectedJournalID = nil
+                    message = "The selected journal is no longer in these backups. Showing all journals."
+                }
+            }
         }
     }
-    enum Mode { case smart, full, metadata }
 
     private func signed(_ id: String, journal: JournalOption?, hashes: [String]) async throws -> [String: URL] {
         var request: [String: Any] = ["action": "links", "id": id, "hashes": hashes]
@@ -1070,6 +1142,7 @@ private struct ScheduledBackupsView: View {
         let filename = "Finances-" + String(item.createdAt.prefix(10)) + suffix + (mode == .metadata ? "-metadata.zip" : ".fin.zip")
 
         run {
+            message = "Preparing download…"
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let folder = root.appendingPathComponent("Contents")
             try FileManager.default.createDirectory(at: folder.appendingPathComponent("Attachments"), withIntermediateDirectories: true)

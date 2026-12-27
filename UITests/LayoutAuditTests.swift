@@ -108,6 +108,47 @@ final class LayoutAuditTests: XCTestCase {
         capture("23 Receipt Actions")
     }
 
+    func testScheduledBackupSelection() throws {
+        let personal: [String: Any] = ["id": "personal", "name": "Personal", "manifestHash": "mock", "transactions": 148, "receipts": 32, "bytes": 17_000_000]
+        let travel: [String: Any] = ["id": "travel", "name": "Travel", "manifestHash": "mock", "transactions": 80, "receipts": 9, "bytes": 8_000_000]
+        let items: [[String: Any]] = [26, 19, 12, 5].map { day in
+            ["id": String(day), "createdAt": "2026-12-\(String(format: "%02d", day))T23:34:00.000Z",
+             "manifestHash": "mock", "transactions": 228, "receipts": 41, "bytes": 25_000_000,
+             "journalOptions": day == 5 ? [personal] : [personal, travel]]
+        }
+        let json = try JSONSerialization.data(withJSONObject: [
+            "next": "2027-01-02T06:00:00Z", "status": "complete", "items": items
+        ])
+        app.terminate()
+        app.launchEnvironment["FINANCES_TEST_BACKUPS"] = String(decoding: json, as: UTF8.self)
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
+        tap("Settings")
+        tap("Backup")
+        tap("Scheduled Backups")
+        XCTAssertTrue(app.navigationBars["Scheduled Backups"].waitForExistence(timeout: 5))
+        let latest = app.buttons["backup-row-26"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(latest.label.contains("228 transactions"))
+        XCTAssertFalse(app.buttons["backup-row-5"].exists)
+        capture("Scheduled backups")
+        tap("backup-journal")
+        capture("Journal choices")
+        tap("Travel")
+        XCTAssertTrue(latest.label.contains("80 transactions"))
+        XCTAssertTrue(latest.label.contains("9 receipts"))
+        capture("Travel backups")
+        tap("backup-format")
+        tap("Metadata Only")
+        tap("Show 1 More")
+        let unavailable = app.buttons["backup-row-5"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertFalse(unavailable.isEnabled)
+        if !app.buttons["Show Less"].isHittable { app.swipeUp() }
+        tap("Show Less")
+        XCTAssertFalse(unavailable.exists)
+    }
+
     func testSettingsScreens() throws {
         tap("Settings")
         capture("24 Settings")
