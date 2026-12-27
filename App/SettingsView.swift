@@ -866,10 +866,16 @@ private struct ScheduledBackupsView: View {
     @State private var busy = false
     @State private var task: Task<Void, Never>?
 
+    struct JournalOption: Decodable, Identifiable, Sendable {
+        let id, name, manifestHash: String
+        let receipts, transactions: Int
+        let bytes: Int64
+    }
     struct Snapshot: Decodable, Identifiable, Sendable {
         let id, createdAt, manifestHash: String
         let receipts, transactions: Int
         let bytes: Int64
+        let journalOptions: [JournalOption]?
     }
     struct History: Decodable, Sendable {
         let items: [Snapshot]
@@ -884,6 +890,7 @@ private struct ScheduledBackupsView: View {
             let size: Int
         }
         let id, journalHash, paymentsHash: String
+        let journalID: String?
         let assets: [Asset]
     }
 
@@ -909,11 +916,29 @@ private struct ScheduledBackupsView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder
+    private func formats(_ snapshot: Snapshot, journal: JournalOption? = nil) -> some View {
+        Button("Reuse verified receipts") { download(snapshot, journal: journal, mode: .smart) }
+        Button("Full ZIP") { download(snapshot, journal: journal, mode: .full) }
+        Button("Metadata only") { download(snapshot, journal: journal, mode: .metadata) }
+    }
+
     private func downloadMenu(_ snapshot: Snapshot) -> some View {
         Menu("Download") {
-            Button("Reuse verified receipts") { download(snapshot, mode: .smart) }
-            Button("Full ZIP") { download(snapshot, mode: .full) }
-            Button("Metadata only") { download(snapshot, mode: .metadata) }
+            if let options = snapshot.journalOptions, options.count > 1 {
+                Menu("All journals") { formats(snapshot) }
+                Divider()
+                ForEach(options) { journal in
+                    let size = ByteCountFormatter.string(fromByteCount: journal.bytes, countStyle: .file)
+                    let repeated = options.filter { $0.name == journal.name }.count > 1
+                    let name = repeated ? journal.name + " · " + String(journal.id.prefix(8)) : journal.name
+                    Menu("\(name) · \(journal.transactions) transactions · \(size)") {
+                        formats(snapshot, journal: journal)
+                    }
+                }
+            } else {
+                formats(snapshot)
+            }
         }
         .fixedSize()
         .disabled(busy)
@@ -983,7 +1008,7 @@ private struct ScheduledBackupsView: View {
                 if history.status == "failed" { Text("Last backup failed. Check your iCloud connection.").foregroundStyle(.red) }
                 if history.status == "running" { Label("Backing up…", systemImage: "clock") }
                 backupList(history)
-                Text("Reuse verified receipts to download only missing or changed files. Metadata alone can’t restore receipts.")
+                Text("Download all journals or just one. Importing on iPhone replaces all journals. To add a single journal, use Import Journal on Mac.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !message.isEmpty { Text(message).font(.callout).fixedSize(horizontal: false, vertical: true) }
@@ -1031,22 +1056,29 @@ private struct ScheduledBackupsView: View {
     }
     enum Mode { case smart, full, metadata }
 
-    private func signed(_ id: String, hashes: [String]) async throws -> [String: URL] {
-        let result: Links = try await ReceiptAnalysisClient.shared.backupRequest(["action": "links", "id": id, "hashes": hashes])
+    private func signed(_ id: String, journal: JournalOption?, hashes: [String]) async throws -> [String: URL] {
+        var request: [String: Any] = ["action": "links", "id": id, "hashes": hashes]
+        if let journal { request["journalID"] = journal.id }
+        let result: Links = try await ReceiptAnalysisClient.shared.backupRequest(request)
         return result.links
     }
-    private func download(_ item: Snapshot, mode: Mode) {
-        let filename = "Finances-" + item.createdAt.prefix(10) + (mode == .metadata ? "-metadata.zip" : ".fin.zip")
+    private func download(_ item: Snapshot, journal: JournalOption?, mode: Mode) {
+        let suffix = journal.map { selection in
+            let safe = String(selection.name.filter { $0.isLetter || $0.isNumber || $0 == " " }.prefix(32))
+            return "-" + safe + "-" + String(selection.id.prefix(8))
+        } ?? ""
+        let filename = "Finances-" + String(item.createdAt.prefix(10)) + suffix + (mode == .metadata ? "-metadata.zip" : ".fin.zip")
 
         run {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let folder = root.appendingPathComponent("Contents")
             try FileManager.default.createDirectory(at: folder.appendingPathComponent("Attachments"), withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
-            let links = try await signed(item.id, hashes: [])
-            let bytes = try await Self.file(nil, remote: links["manifest"], hash: item.manifestHash)
+            let links = try await signed(item.id, journal: journal, hashes: [])
+            let bytes = try await Self.file(nil, remote: links["manifest"], hash: journal?.manifestHash ?? item.manifestHash)
             let manifest = try JSONDecoder().decode(Manifest.self, from: bytes)
-            guard manifest.id == item.id, manifest.assets.count == item.receipts else { throw URLError(.cannotDecodeContentData) }
+            guard manifest.id == item.id, manifest.journalID == journal?.id,
+                  manifest.assets.count == (journal?.receipts ?? item.receipts) else { throw URLError(.cannotDecodeContentData) }
             try bytes.write(to: folder.appendingPathComponent("manifest.json"))
             for (key, name, hash) in [("journal","Journal.json",manifest.journalHash),("payments","payment-identities.json",manifest.paymentsHash)] {
                 let data = try await Self.file(nil, remote: links[key], hash: hash)
@@ -1055,7 +1087,7 @@ private struct ScheduledBackupsView: View {
             if mode != .metadata {
                 var local: [UUID: URL] = [:]
                 if mode == .smart {
-                    for row in store.data.transactions {
+                    for row in store.data.transactions where journal == nil || row.ledgerID.uuidString == journal?.id {
                         for asset in row.attachment?.assets ?? [] {
                             local[asset.id] = try? store.cloudKitAttachmentURL(for: asset)
                         }
@@ -1072,7 +1104,7 @@ private struct ScheduledBackupsView: View {
                         } else { missing.append(asset) }
                     }
                     if missing.isEmpty { continue }
-                    let urls = try await signed(item.id, hashes: missing.map(\.sha256))
+                    let urls = try await signed(item.id, journal: journal, hashes: missing.map(\.sha256))
                     for asset in missing {
                         try Task.checkCancellation()
                         let data = try await Self.file(nil, remote: urls[asset.sha256], hash: asset.sha256)
