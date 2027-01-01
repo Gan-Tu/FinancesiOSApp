@@ -108,6 +108,49 @@ final class LayoutAuditTests: XCTestCase {
         capture("23 Receipt Actions")
     }
 
+    func testScheduledJournalPickerAndPausedDropboxCopies() throws {
+        app.terminate()
+        app.launchEnvironment["FINANCES_TEST_BACKUPS"] = """
+        {"next":"2027-01-02T09:00:00Z","status":"complete","schedule":{"revision":"one","excludedIDs":["travel"]},
+         "items":[{"id":"latest","createdAt":"2026-12-26T09:00:00Z","manifestHash":"mock","transactions":5,
+            "receipts":1,"bytes":200,"journalOptions":[
+            {"id":"personal","name":"Personal","manifestHash":"p","transactions":4,"receipts":1,"bytes":150},
+            {"id":"travel","name":"Travel","manifestHash":"t","transactions":1,"receipts":0,"bytes":50}]}]}
+        """
+        app.launchEnvironment["FINANCES_TEST_DROPBOX"] = """
+        {"version":"one","busy":false,"email":"owner@example.org","targets":[{"id":"travel","folder":"/Travel"}]}
+        """
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
+        tap("Settings")
+        tap("Backup")
+        tap("Scheduled Backups")
+        tap("backup-selection")
+        let personal = app.switches["backup-include-personal"]
+        XCTAssertTrue(personal.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.switches["backup-include-travel"].value as? String, "0")
+        personal.tap()
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Keep at least one journal selected."))
+        XCTAssertTrue(warning.firstMatch.waitForExistence(timeout: 5))
+        let save = app.navigationBars["Journals to Back Up"].buttons["Save"]
+        XCTAssertFalse(save.isEnabled)
+        app.switches["backup-include-travel"].tap()
+        XCTAssertTrue(save.isEnabled)
+        tap("Cancel")
+        tap("backup-dropbox")
+        let paused = app.textFields["dropbox-folder-travel"]
+        XCTAssertTrue(paused.waitForExistence(timeout: 5))
+        XCTAssertFalse(paused.isEnabled)
+        XCTAssertEqual(paused.value as? String, "/Travel")
+        XCTAssertTrue(app.textFields["dropbox-folder-personal"].isEnabled)
+        tap("Disconnect Dropbox")
+        let confirmation = app.alerts["Disconnect Dropbox?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(paused.exists)
+    }
+
     func testScheduledBackupSelection() throws {
         let personal: [String: Any] = ["id": "personal", "name": "Personal", "manifestHash": "mock", "transactions": 148, "receipts": 32, "bytes": 17_000_000]
         let travel: [String: Any] = ["id": "travel", "name": "Travel", "manifestHash": "mock", "transactions": 80, "receipts": 9, "bytes": 8_000_000]
@@ -117,7 +160,7 @@ final class LayoutAuditTests: XCTestCase {
              "journalOptions": day == 5 ? [personal] : [personal, travel]]
         }
         let json = try JSONSerialization.data(withJSONObject: [
-            "next": "2027-01-02T06:00:00Z", "status": "complete", "items": items
+            "next": "2027-01-02T09:00:00Z", "status": "complete", "items": items
         ])
         app.terminate()
         app.launchEnvironment["FINANCES_TEST_BACKUPS"] = String(decoding: json, as: UTF8.self)
@@ -140,6 +183,7 @@ final class LayoutAuditTests: XCTestCase {
         capture("Travel backups")
         tap("backup-format")
         tap("Metadata Only")
+        if !app.buttons["Show 1 More"].isHittable { app.swipeUp() }
         tap("Show 1 More")
         let unavailable = app.buttons["backup-row-5"]
         XCTAssertTrue(unavailable.waitForExistence(timeout: 5))

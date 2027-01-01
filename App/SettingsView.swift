@@ -516,6 +516,11 @@ struct BackupSettingsView: View {
                 Button { showingImporter = true } label: {
                     Label("Import Backup", systemImage: "square.and.arrow.down")
                 }.disabled(backup.isRunning)
+                NavigationLink {
+                    DropboxRecoveryView()
+                } label: {
+                    Label("Rebuild a Dropbox Backup", systemImage: "folder.badge.gearshape")
+                }.disabled(backup.isRunning)
             }
             if backup.isRunning {
                 Section {
@@ -533,7 +538,7 @@ struct BackupSettingsView: View {
                 Label("\(store.backupAttachmentCount) Attachments", systemImage: "paperclip")
             }
             Section {
-                Text("Backups include all journals and receipt files in a ZIP. Use the share sheet to save to Files, Dropbox, or another destination. Restoring replaces the current journals and turns Cloud Sync off.")
+                Text("Export Backup includes all journals and receipt files in a ZIP, regardless of your scheduled backup settings. Restoring replaces the current journals and turns Cloud Sync off.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -866,7 +871,7 @@ private struct ScheduledBackupsView: View {
     @State private var task: Task<Void, Never>?
 
     private var working: Bool {
-        busy || backups.status == .refreshing || backups.status == .deleting
+        busy || backups.status == .refreshing || backups.status == .deleting || backups.status == .saving
     }
     private var needsRetry: Bool { backups.status == .failed }
 
@@ -875,16 +880,7 @@ private struct ScheduledBackupsView: View {
     typealias History = ScheduledBackupStore.History
     struct Links: Decodable, Sendable { let links: [String: URL] }
     struct Started: Decodable, Sendable { let ok: Bool }
-    struct Manifest: Decodable, Sendable {
-        struct Asset: Decodable, Sendable {
-            let id: UUID
-            let sha256: String
-            let size: Int
-        }
-        let id, journalHash, paymentsHash: String
-        let journalID: String?
-        let assets: [Asset]
-    }
+    typealias Manifest = BackupManifest
 
     @State private var selectedJournalID: String?
     @State private var format: Mode = .smart
@@ -925,7 +921,7 @@ private struct ScheduledBackupsView: View {
     private func schedule(_ history: History?) -> some View {
         Section {
             LabeledContent {
-                Text("Fridays, 10 PM PT")
+                Text("Saturdays, 1 AM PT")
             } label: {
                 SettingsIconLabel(title: "Schedule", systemImage: "repeat", tint: .indigo)
             }
@@ -938,23 +934,37 @@ private struct ScheduledBackupsView: View {
             } label: {
                 SettingsIconLabel(title: "Next Backup", systemImage: "calendar", tint: .red)
             }
+            if let history {
+                if let schedule = history.schedule {
+                    BackupPreferences(
+                        backups: backups, schedule: schedule, latest: history.latestJournals,
+                        journals: history.scheduleJournals(synced: store.data.syncEnabled
+                            ? store.orderedLedgers.map { BackupJournal(id: $0.id.uuidString, name: $0.name) } : []),
+                        working: working, message: $message
+                    )
+                    .id(backups.sessionID)
+                } else {
+                    Text("Couldn’t load journal settings. Refresh backups to try again.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if history?.status == "running" {
                 HStack {
                     ProgressView()
-                    Text("Backing up all journals…")
+                    Text("Backing up selected journals…")
                 }
             } else {
                 Button { refresh(start: true) } label: {
                     Label("Back Up Now", systemImage: "icloud.and.arrow.up")
                 }
-                .disabled(working || !backups.canChange)
+                .disabled(working || !backups.canChange || history?.schedule == nil)
             }
             if history?.status == "failed" {
                 Label("Last backup failed. Check your iCloud connection.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             }
         } footer: {
-            Text("Backups include all journals. Up to five are kept for one month.")
+            Text("Weekly backups and Back Up Now use the selected journals in iCloud. Up to five backups are kept for one month.")
         }
     }
 
@@ -1170,7 +1180,7 @@ private struct ScheduledBackupsView: View {
                 if start {
                     message = "Requesting backup…"
                     let _: Started = try await ReceiptAnalysisClient.shared.backupRequest(["action": "start"])
-                    message = "Backup requested for all journals. Refresh to check progress."
+                    message = "Backup requested for selected journals. Refresh to check progress."
                 }
                 return try await ReceiptAnalysisClient.shared.backupRequest(nil)
             }
@@ -1217,7 +1227,7 @@ private struct ScheduledBackupsView: View {
             let links = try await signed(item.id, journal: journal, hashes: [])
             let bytes = try await Self.file(nil, remote: links["manifest"], hash: journal?.manifestHash ?? item.manifestHash)
             let manifest = try JSONDecoder().decode(Manifest.self, from: bytes)
-            guard manifest.id == item.id, manifest.journalID == journal?.id,
+            guard manifest.version == 1, manifest.id == item.id, manifest.journalID == journal?.id,
                   manifest.assets.count == (journal?.receipts ?? item.receipts) else { throw URLError(.cannotDecodeContentData) }
             try bytes.write(to: folder.appendingPathComponent("manifest.json"))
             for (key, name, hash) in [("journal","Journal.json",manifest.journalHash),("payments","payment-identities.json",manifest.paymentsHash)] {

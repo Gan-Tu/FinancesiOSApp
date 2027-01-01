@@ -36,6 +36,7 @@
 		2E7303CEC6543F19DABAC24E /* ReceiptAnalysisClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D3C6FD557E7F5E28CEDBED1 /* ReceiptAnalysisClient.swift */; };
 		2FEE98D5F4AE3969621339C6 /* AssistantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 997E93751BF067469D2A872C /* AssistantTests.swift */; };
 		30256E5326690C11ADBDFE51 /* AmountExpressionEvaluatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCDEF59CF1ECC61824DD7109 /* AmountExpressionEvaluatorTests.swift */; };
+		3184FC7506244418A0EDEDB2 /* BackupPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1710040E47B4FFC92A20460 /* BackupPreferencesTests.swift */; };
 		3192A2A3CAEC60DBB7D643F6 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 464BECC3F498DA5556658650 /* AssistantView.swift */; };
 		31995C99B67C5DD75EB53FCA /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0117BB6E878EA57F13889AB /* AppShellView.swift */; };
 		31AB5EE76D5F5205B2F10310 /* HistoricalTextSuggestionIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5F0E557624F3E27C23C49C8 /* HistoricalTextSuggestionIndexTests.swift */; };
@@ -56,6 +57,7 @@
 		4169A37905CB374B5DCD5623 /* NativeJournalStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E544C7CCCB40D25685656BDD /* NativeJournalStorage.swift */; };
 		472B6CCA681544F29301FA72 /* SharedTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 440FD8640F69BBBFE71D682D /* SharedTransaction.swift */; };
 		47DA318440C8FCE147C03954 /* ReceiptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13AFB6B6FB83278C098593CD /* ReceiptViews.swift */; };
+		480B74C64AAD40D3A840BF21 /* DropboxBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 526C9630E84C4EAFA63E457D /* DropboxBackup.swift */; };
 		48EDEBF07E3C5ECAEF6C13A5 /* AccountColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = E452C9FB3990874ED22CE41B /* AccountColors.swift */; };
 		49C0F05C848647CC3492E383 /* PostingBalance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBEB774D3AC950CDC6B21DD9 /* PostingBalance.swift */; };
 		4BD0F32C2AEE55FF3D6ACD8C /* SharedReceiptAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 006C16A110DCAEE9D8241EB0 /* SharedReceiptAI.swift */; };
@@ -87,6 +89,7 @@
 		70FB4B7AE61BC0925F27E2ED /* AccountColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = E452C9FB3990874ED22CE41B /* AccountColors.swift */; };
 		72112E529D976720A45E9888 /* AmountExpressionEvaluator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2918BF16A82E35047FA336 /* AmountExpressionEvaluator.swift */; };
 		730EF9A88015F22577C83225 /* BiometricUnlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDCB1B53520A0C8F3106C30A /* BiometricUnlockTests.swift */; };
+		75F3CECCB4614FE7A1A71498 /* ScheduledBackupStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7C6FF715824AD98F2D1694 /* ScheduledBackupStore.swift */; };
 		76DD34203ABCAF1EC1F75CC2 /* MobileAsyncPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDEA9136549517FFF5BB7CD5 /* MobileAsyncPersistenceTests.swift */; };
 		772F654A718A6490F3535A84 /* SplitEditorIntegrityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6588394D92E93BA825B5734 /* SplitEditorIntegrityUITests.swift */; };
 		77984F88921E1D563B837C5B /* HiddenJournalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E049D5A25B6E0E4121652A89 /* HiddenJournalsView.swift */; };
@@ -111,6 +114,7 @@
 		8F88CF61A2D9D49C88346E06 /* AssistantContract.json in Resources */ = {isa = PBXBuildFile; fileRef = 61781F6CA42F09ABB59D0EE2 /* AssistantContract.json */; };
 		8F977A0B4310795829EBD5A5 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = 536CDF6E407CB169EB3AC214 /* MarkdownUI */; };
 		92B860EC44A334A864FF9546 /* SharedReceiptHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02C18AA6F4DD1210C5FF2880 /* SharedReceiptHandoff.swift */; };
+		92BC2CBB431F4E95965141C9 /* ScheduledBackupStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7C6FF715824AD98F2D1694 /* ScheduledBackupStore.swift */; };
 		93360FFE8FFD10C88EF28ABD /* SharedReceiptShareQA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32EA924C94AB2F1B434FA5D2 /* SharedReceiptShareQA.swift */; };
 		937572C600A1B58126016217 /* SharedTransactionEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E6E0592F7D33A7B67CC905 /* SharedTransactionEditor.swift */; };
 		9508DA07766ECC48B855A6F5 /* SharedTransactionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11B91AB74D5A1D827CC671A6 /* SharedTransactionTests.swift */; };
@@ -152,6 +156,7 @@
 		B8EC2ABB7ACD59194A3DCBB7 /* SharedReceiptStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50689027807EE02F17BF6A3 /* SharedReceiptStorage.swift */; };
 		BC2CFEC2B20AEFEC03B23F02 /* BackupArchiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5403346BB22199DDE0FB93 /* BackupArchiveTests.swift */; };
 		BF90E29FF5A6F00F664E3265 /* AccountMovePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19F24D00A92B6D0791D7A981 /* AccountMovePlan.swift */; };
+		C0AA668A9E70496A8F873CED /* BackupPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C89CA0FBBF84C839F36A781 /* BackupPreferences.swift */; };
 		C246CDB777BB1CFCA76F34C3 /* SplitTransactionPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1FE3DE5514FEA9ED9E3E096 /* SplitTransactionPersistenceTests.swift */; };
 		C34648A9EC446A8A0F8EEAB8 /* BiometricUnlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22C8BEDE31A647DEEC35FD71 /* BiometricUnlock.swift */; };
 		C36451EF1DEF7CF616E62355 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 5AFE5B861B06CC23242E7B41 /* ZIPFoundation */; };
@@ -173,6 +178,7 @@
 		D8D5990EA28E2719501166BE /* AccountFormPickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB856976C1FEAE1FDFB3877B /* AccountFormPickers.swift */; };
 		D90285A0D9D1C975DE3DC649 /* FinanceFormLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = D113778288FA0C199C1BF6A0 /* FinanceFormLayout.swift */; };
 		D9C46B7914876B5FFDAE03C9 /* MobilePersistenceSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1BB4219C51041FA26DF0701 /* MobilePersistenceSupport.swift */; };
+		DB0835DEE407435E942A6D99 /* DropboxRecoveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9155280A4FAD4A58A5DE6353 /* DropboxRecoveryView.swift */; };
 		DB179CAE25E4A7DAAB398520 /* CloudKitJournalSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCC8DCD29B30E3C7B6B9188F /* CloudKitJournalSyncTests.swift */; };
 		DB41EE9ABA36208106DA8840 /* AssistantMockGateway.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9844ABF9E096F5B15FE38CD8 /* AssistantMockGateway.swift */; };
 		DBC7BDBF7F0F09CEDB8E92E2 /* HistoricalTextSuggestionIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CFBEB4D8EBB9598258429A0 /* HistoricalTextSuggestionIndex.swift */; };
@@ -280,6 +286,8 @@
 		3560BF5AF03AF9DAEC248778 /* TransactionGutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransactionGutter.swift; sourceTree = "<group>"; };
 		35D88D2FC986BADF535898EE /* PaymentMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaymentMetadataStore.swift; sourceTree = "<group>"; };
 		373409D19DBB842FA8DBF66B /* CloudKitForegroundSyncTriggers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitForegroundSyncTriggers.swift; sourceTree = "<group>"; };
+		3C89CA0FBBF84C839F36A781 /* BackupPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupPreferences.swift; sourceTree = "<group>"; };
+		3E7C6FF715824AD98F2D1694 /* ScheduledBackupStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledBackupStore.swift; sourceTree = "<group>"; };
 		3F186776890C6D747654EC41 /* CloudKitReceiptRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitReceiptRecoveryTests.swift; sourceTree = "<group>"; };
 		406D3ACDF4FA29013767296B /* AssistantInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantInteractionTests.swift; sourceTree = "<group>"; };
 		408D6E0F17126A4ADBF38962 /* SQLiteWriteBenchmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteWriteBenchmarks.swift; sourceTree = "<group>"; };
@@ -297,6 +305,7 @@
 		5018D37072200F5B7461FD36 /* LargeJournalInteractionBenchmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeJournalInteractionBenchmarks.swift; sourceTree = "<group>"; };
 		509E9E442AB0B75E7E4BAF74 /* SharedReceiptEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedReceiptEntry.swift; sourceTree = "<group>"; };
 		50C3677039E1727CB931A78D /* NativeUIAssertions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeUIAssertions.swift; sourceTree = "<group>"; };
+		526C9630E84C4EAFA63E457D /* DropboxBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropboxBackup.swift; sourceTree = "<group>"; };
 		52C1417BCB9E523919783153 /* AssistantBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantBackup.swift; sourceTree = "<group>"; };
 		533FBA322CFD436D522E8F21 /* ReceiptImportAndThumbnailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiptImportAndThumbnailTests.swift; sourceTree = "<group>"; };
 		57173793AD93C4357CB384CA /* AssistantDictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantDictation.swift; sourceTree = "<group>"; };
@@ -337,6 +346,7 @@
 		8C0D1412BBAE41FC7CC65A3F /* HomeScreenQuickActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenQuickActionsTests.swift; sourceTree = "<group>"; };
 		8CFBEB4D8EBB9598258429A0 /* HistoricalTextSuggestionIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalTextSuggestionIndex.swift; sourceTree = "<group>"; };
 		914E2B57753B6A7E96E4D302 /* RegisterPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegisterPresentation.swift; sourceTree = "<group>"; };
+		9155280A4FAD4A58A5DE6353 /* DropboxRecoveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropboxRecoveryView.swift; sourceTree = "<group>"; };
 		94E96FF25276424614FB349E /* MixedRecurrenceStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixedRecurrenceStoreTests.swift; sourceTree = "<group>"; };
 		97E6E0592F7D33A7B67CC905 /* SharedTransactionEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTransactionEditor.swift; sourceTree = "<group>"; };
 		9844ABF9E096F5B15FE38CD8 /* AssistantMockGateway.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantMockGateway.swift; sourceTree = "<group>"; };
@@ -350,6 +360,7 @@
 		A810A2B1087ABD369EDA29D1 /* RegisterInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegisterInteractionTests.swift; sourceTree = "<group>"; };
 		A916586B55A0A3DE57B6F567 /* CloudKitPeerVerification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitPeerVerification.swift; sourceTree = "<group>"; };
 		ACD5E405B7D284817C5F571E /* AssistantModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantModels.swift; sourceTree = "<group>"; };
+		B1710040E47B4FFC92A20460 /* BackupPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupPreferencesTests.swift; sourceTree = "<group>"; };
 		B5CD3AA6662EAAD3753AF40F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B66CF876869E394FCFA10E70 /* SharedTransactionImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTransactionImport.swift; sourceTree = "<group>"; };
 		B699F730EDBC2E09BA478486 /* CloudKitLiveVerification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitLiveVerification.swift; sourceTree = "<group>"; };
@@ -462,12 +473,14 @@
 				9B0DD7314956DA5AB9169EEF /* AssistantToolMutations.swift */,
 				57F862B1CEAD0E340AAB608C /* AssistantTools.swift */,
 				464BECC3F498DA5556658650 /* AssistantView.swift */,
+				3C89CA0FBBF84C839F36A781 /* BackupPreferences.swift */,
 				F2F6685EDA1D3541AFD7FD6C /* BackupTransfer.swift */,
 				22C8BEDE31A647DEEC35FD71 /* BiometricUnlock.swift */,
 				25974F9B7E22B3998E791C21 /* CloudKitLiveVerificationScene.swift */,
 				010F51768888F11CCE434F63 /* CloudSyncConflictReview.swift */,
 				5F62E975F0C8BE20162D7CA8 /* CurrencyCatalogPicker.swift */,
 				E06C3C3000BC78FFEFC1832F /* DemoData.swift */,
+				9155280A4FAD4A58A5DE6353 /* DropboxRecoveryView.swift */,
 				3288B0BA96F43F72A89C35CC /* Editors.swift */,
 				D113778288FA0C199C1BF6A0 /* FinanceFormLayout.swift */,
 				7EF14114397C09CE29C86309 /* FinancePerformanceTrace.swift */,
@@ -568,6 +581,7 @@
 				75D95CF8AF0F4F1544A5FF86 /* AsyncInteractionLatencyBenchmarks.swift */,
 				600C8341210C80036086F4C1 /* AsyncRecurrencePersistenceTests.swift */,
 				4D5403346BB22199DDE0FB93 /* BackupArchiveTests.swift */,
+				B1710040E47B4FFC92A20460 /* BackupPreferencesTests.swift */,
 				CDCB1B53520A0C8F3106C30A /* BiometricUnlockTests.swift */,
 				BCC8DCD29B30E3C7B6B9188F /* CloudKitJournalSyncTests.swift */,
 				3F186776890C6D747654EC41 /* CloudKitReceiptRecoveryTests.swift */,
@@ -650,6 +664,7 @@
 				E856660F3F681796EACC4F13 /* CloudKitReceiptFileTransaction.swift */,
 				CA79722525BED7B477F4A4CD /* CloudKitSyncConfiguration.swift */,
 				17797728AE53448A820518DB /* CloudKitSyncService.swift */,
+				526C9630E84C4EAFA63E457D /* DropboxBackup.swift */,
 				8CFBEB4D8EBB9598258429A0 /* HistoricalTextSuggestionIndex.swift */,
 				5E2F3511E87504E00AF3ED52 /* Models.swift */,
 				E544C7CCCB40D25685656BDD /* NativeJournalStorage.swift */,
@@ -662,6 +677,7 @@
 				9ACC2C03AF40231D12945107 /* RecurringJournalEditor.swift */,
 				63A781D63578BFDFCB5A639B /* RecurringTransactionEditPolicy.swift */,
 				646414B7AA5605EC2E6D0932 /* SQLiteJournalStore.swift */,
+				3E7C6FF715824AD98F2D1694 /* ScheduledBackupStore.swift */,
 				1DA0031D15825CFF57817DEF /* StartupTiming.swift */,
 				CFF22E2378EFDE6FD5DD2E12 /* UUIDOrdering.swift */,
 			);
@@ -908,6 +924,7 @@
 				8C1F4DC2A63ED79025C6C8C4 /* AsyncInteractionLatencyBenchmarks.swift in Sources */,
 				6D9A7D460AFD412EAA0FBBA0 /* AsyncRecurrencePersistenceTests.swift in Sources */,
 				BC2CFEC2B20AEFEC03B23F02 /* BackupArchiveTests.swift in Sources */,
+				3184FC7506244418A0EDEDB2 /* BackupPreferencesTests.swift in Sources */,
 				730EF9A88015F22577C83225 /* BiometricUnlockTests.swift in Sources */,
 				DB179CAE25E4A7DAAB398520 /* CloudKitJournalSyncTests.swift in Sources */,
 				98BA9271C60694888714887D /* CloudKitReceiptRecoveryTests.swift in Sources */,
@@ -968,6 +985,7 @@
 				2E7303CEC6543F19DABAC24E /* ReceiptAnalysisClient.swift in Sources */,
 				56CCC4817EE9B20C3693890F /* ReceiptAssistModels.swift in Sources */,
 				3225B1F0CF0CDFC3BD737FD3 /* RecurrenceContinuationModel.swift in Sources */,
+				92BC2CBB431F4E95965141C9 /* ScheduledBackupStore.swift in Sources */,
 				98D0253E54F5E52239219687 /* ShareViewController.swift in Sources */,
 				EE1BBDA5628E26256BDD5A49 /* SharedReceiptAI.swift in Sources */,
 				92B860EC44A334A864FF9546 /* SharedReceiptHandoff.swift in Sources */,
@@ -1010,6 +1028,7 @@
 				3192A2A3CAEC60DBB7D643F6 /* AssistantView.swift in Sources */,
 				2A77E3BE503FBA5EF39D3661 /* AttachmentDuplicator.swift in Sources */,
 				AF2198559A0D8EED7062E677 /* BackupArchive.swift in Sources */,
+				C0AA668A9E70496A8F873CED /* BackupPreferences.swift in Sources */,
 				A6ED9B3721FC8F66A8F162FC /* BackupTransfer.swift in Sources */,
 				C34648A9EC446A8A0F8EEAB8 /* BiometricUnlock.swift in Sources */,
 				37B0B91913EFFBACC0CF6534 /* CloudKitConflictReview.swift in Sources */,
@@ -1022,9 +1041,11 @@
 				9EF442A7D8E1781D105C0181 /* CloudKitReceiptFileTransaction.swift in Sources */,
 				D6544A74597410A673E3BC87 /* CloudKitSyncConfiguration.swift in Sources */,
 				09900F281EB6EA2962611344 /* CloudKitSyncService.swift in Sources */,
+				480B74C64AAD40D3A840BF21 /* DropboxBackup.swift in Sources */,
 				020AD84EEC25EDD7B4EEF8DF /* CloudSyncConflictReview.swift in Sources */,
 				F863C071D018BD9C37CDE443 /* CurrencyCatalogPicker.swift in Sources */,
 				2715B02450F90A81EE36BA28 /* DemoData.swift in Sources */,
+				DB0835DEE407435E942A6D99 /* DropboxRecoveryView.swift in Sources */,
 				AB26A21DF842505D1576DD4E /* Editors.swift in Sources */,
 				D3F4D2708EC04B0AFF104B12 /* FinanceFormComponents.swift in Sources */,
 				D90285A0D9D1C975DE3DC649 /* FinanceFormLayout.swift in Sources */,
@@ -1061,6 +1082,7 @@
 				7950D92F754A06CE3EE55E6D /* RegisterPresentation.swift in Sources */,
 				2CD7ED12257DA6357A891A6B /* RegisterPresentationCache.swift in Sources */,
 				7907CF83EEDD0EFD77BFCBA2 /* SQLiteJournalStore.swift in Sources */,
+				75F3CECCB4614FE7A1A71498 /* ScheduledBackupStore.swift in Sources */,
 				13EA8A72F52A9E6777F855D7 /* SettingsView.swift in Sources */,
 				4BD0F32C2AEE55FF3D6ACD8C /* SharedReceiptAI.swift in Sources */,
 				A21F2EBC03D7A7B4A71FCBF4 /* SharedReceiptEntry.swift in Sources */,
